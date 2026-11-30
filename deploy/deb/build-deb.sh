@@ -19,7 +19,8 @@ cp -a "$ROOT/pyproject.toml" "$ROOT/VERSION" "$ROOT/src" "$PKG_DIR/opt/flixer/ai
 cat <<'EOF' >"$PKG_DIR/lib/systemd/system/flixer-ai.service"
 [Unit]
 Description=Flixer AI Recommendations Service
-After=network.target flixer-api.service
+After=network.target flixer-secrets.service flixer-logger.service flixer-api.service
+Wants=flixer-secrets.service flixer-logger.service flixer-api.service
 
 [Service]
 Type=simple
