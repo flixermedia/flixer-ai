@@ -244,7 +244,8 @@ async def lifespan(app: FastAPI):
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    installed_version = version("flixer-ai")
+    app_version = os.environ.get("APP_VERSION", "").strip()
+    installed_version = app_version if app_version and app_version != "0.1.0" else version("flixer-ai")
     runtime_version = f"{installed_version}-dev" if os.environ.get("FLIXER_DEVELOPMENT_BUILD") == "true" else installed_version
     app = FastAPI(title="Flixer AI", version=runtime_version, lifespan=lifespan)
     app.add_middleware(LogContextMiddleware)
