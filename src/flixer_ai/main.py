@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
 from .activity import activity_feed
@@ -26,9 +26,17 @@ from .log_context import LogContextMiddleware
 from .logger_export import start_logger, stop_logger
 from .logger_enrollment import run as enroll_logger
 from .profiles import ProfileError
+from .radio_continuity import RadioContinuityEngine
+from .radio_dj import RadioDjGenerator
+from .radio_tts import RadioTtsEngine
 from .recommendation_cache import RecommendationCache, RecommendationRefreshRateLimited
 from .schemas import (
     MediaItem,
+    RadioDjScriptRequest,
+    RadioDjScriptResponse,
+    RadioNextTracksRequest,
+    RadioNextTracksResponse,
+    RadioTtsSynthesizeRequest,
     RecommendRequest,
     RecommendationFilters,
     RecommendationResponse,
@@ -117,6 +125,18 @@ def _profile_manager(request: Request) -> ProfileManager:
 
 def _flixer_client(request: Request) -> FlixerClient:
     return request.app.state.flixer_client
+
+
+def _radio_continuity(request: Request) -> RadioContinuityEngine:
+    return request.app.state.radio_continuity
+
+
+def _radio_dj(request: Request) -> RadioDjGenerator:
+    return request.app.state.radio_dj
+
+
+def _radio_tts(request: Request) -> RadioTtsEngine:
+    return request.app.state.radio_tts
 
 
 def _recommendation_cache(request: Request) -> RecommendationCache:
@@ -230,10 +250,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(LogContextMiddleware)
     app.state.settings = settings or Settings.from_env()
     app.state.recommendation_cache = RecommendationCache()
+    app.state.radio_continuity = RadioContinuityEngine()
+    app.state.radio_dj = RadioDjGenerator(app.state.settings.models_dir)
+    app.state.radio_tts = RadioTtsEngine(app.state.settings.models_dir)
     app.state.runtime_configuration_lock = asyncio.Lock()
     app.state.runtime_configuration_generation = 0
 
     @app.get("/healthz")
+    @app.get("/health")
     async def healthz(manager: Annotated[ProfileManager, Depends(_profile_manager)]):
         return {
             "status": "ok",
@@ -250,8 +274,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def admin_status(
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
         recommendation_cache: Annotated[RecommendationCache, Depends(_recommendation_cache)],
+        radio_dj: Annotated[RadioDjGenerator, Depends(_radio_dj)],
+        radio_tts: Annotated[RadioTtsEngine, Depends(_radio_tts)],
     ):
-        return {**manager.status, "recommendationCache": recommendation_cache.status}
+        return {
+            **manager.status,
+            "recommendationCache": recommendation_cache.status,
+            "radioDj": radio_dj.status,
+            "radioTts": radio_tts.status,
+        }
 
     @app.get("/admin/events", dependencies=[Depends(require_signed_admin)])
     async def admin_events():
@@ -469,6 +500,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                    "model_profile": manager.active_profile.name, "result_count": len(items)},
         )
         return RecommendationResponse(items=items)
+
+    @app.post("/v1/radio/next-tracks", dependencies=[Depends(require_internal_auth)], response_model=RadioNextTracksResponse)
+    async def radio_next_tracks(
+        request: RadioNextTracksRequest,
+        manager: Annotated[ProfileManager, Depends(_profile_manager)],
+        continuity: Annotated[RadioContinuityEngine, Depends(_radio_continuity)],
+    ):
+        items, model_used = await asyncio.to_thread(
+            continuity.rank_next_tracks,
+            request.current_track,
+            request.recent_tracks,
+            request.candidates,
+            request.limit,
+            manager.active_profile,
+            request.avoid_repeat_artist,
+            request.target_genre,
+        )
+        return RadioNextTracksResponse(items=items, model_used=model_used)
+
+    @app.post("/v1/radio/dj-script", dependencies=[Depends(require_internal_auth)], response_model=RadioDjScriptResponse)
+    async def radio_dj_script(
+        request: RadioDjScriptRequest,
+        radio_dj: Annotated[RadioDjGenerator, Depends(_radio_dj)],
+    ):
+        return await radio_dj.generate_script(request)
+
+    @app.get("/v1/radio/tts/voices", dependencies=[Depends(require_internal_auth)])
+    async def radio_tts_voices(
+        radio_tts: Annotated[RadioTtsEngine, Depends(_radio_tts)],
+    ):
+        return {"voices": radio_tts.list_voices()}
+
+    @app.post("/v1/radio/tts/synthesize", dependencies=[Depends(require_internal_auth)])
+    async def radio_tts_synthesize(
+        request: RadioTtsSynthesizeRequest,
+        radio_tts: Annotated[RadioTtsEngine, Depends(_radio_tts)],
+    ):
+        try:
+            wav_bytes = await radio_tts.synthesize_wav(
+                request.text,
+                request.voice_id,
+                request.allow_downloads,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+        return Response(content=wav_bytes, media_type="audio/wav")
 
     return app
 

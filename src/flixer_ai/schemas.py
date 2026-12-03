@@ -78,3 +78,60 @@ class ScoredItem(BaseModel):
 
 class RecommendationResponse(BaseModel):
     items: list[ScoredItem]
+
+
+class RadioTrackCandidate(BaseModel):
+    id: str
+    title: str
+    artist: str | None = None
+    album: str | None = None
+    year: int | None = None
+    genres: list[str] = Field(default_factory=list)
+    lufs: float | None = None
+    bpm: float | None = None
+    duration_seconds: float | None = None
+
+
+class RadioNextTracksRequest(BaseModel):
+    current_track: RadioTrackCandidate | None = None
+    recent_tracks: list[RadioTrackCandidate] = Field(default_factory=list)
+    candidates: list[RadioTrackCandidate] = Field(default_factory=list)
+    limit: int = Field(default=5, ge=1, le=25)
+    avoid_repeat_artist: bool = True
+    target_genre: str | None = Field(default=None, max_length=100)
+
+
+class RadioNextTracksResponse(BaseModel):
+    items: list[ScoredItem]
+    model_used: str
+
+
+class RadioDjScriptRequest(BaseModel):
+    station_name: str = Field(default="Flixer Radio", min_length=1, max_length=100)
+    previous_track: RadioTrackCandidate | None = None
+    next_track: RadioTrackCandidate
+    previous_dj_script: str | None = Field(default=None, max_length=2000)
+    persona: Literal["energetic", "chill", "classic_fm", "custom"] = "energetic"
+    custom_prompt: str | None = Field(default=None, max_length=2000)
+    system_prompt: str | None = Field(default=None, max_length=8000)
+    temperature: float = Field(default=0.75, ge=0.1, le=1.5)
+    max_tokens: int = Field(default=180, ge=60, le=400)
+    use_llm: bool = True
+    allow_downloads: bool = False
+    include_opener: bool = True
+    include_closer: bool = True
+
+
+class RadioDjScriptResponse(BaseModel):
+    station_opener: str | None = None
+    track_outro: str | None = None
+    bridge: str | None = None
+    track_intro: str
+    station_closer: str | None = None
+    generator: Literal["llm", "template"]
+
+
+class RadioTtsSynthesizeRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    voice_id: str = Field(default="en_US-lessac-medium", min_length=1, max_length=128)
+    allow_downloads: bool = True
