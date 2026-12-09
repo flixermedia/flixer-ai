@@ -7,6 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     DATA_DIR=/data \
     PORT=8094 \
+    NUMBA_CACHE_DIR=/tmp/numba_cache \
     APP_VERSION="${APP_VERSION}"
 
 WORKDIR /app
@@ -26,17 +27,17 @@ ARG TARGETARCH
 RUN mkdir -p src/flixer_ai \
     && touch src/flixer_ai/__init__.py \
     && apt-get update \
-    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && apt-get install -y --no-install-recommends gcc g++ cmake libc6-dev \
     && if [ "$TARGETARCH" = "amd64" ]; then \
-         pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu; \
+         pip install --no-cache-dir torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu; \
        fi \
-    && pip install --no-cache-dir ".[karaoke]" \
-    && apt-get purge -y --auto-remove gcc libc6-dev \
+    && pip install --no-cache-dir --prefer-binary ".[karaoke,radio,lyrics]" \
+    && apt-get purge -y --auto-remove gcc g++ cmake libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY src ./src
 
-RUN pip install --no-cache-dir --no-deps .
+RUN pip install --no-cache-dir --no-deps --force-reinstall .
 
 RUN groupadd --system --gid 1000 flixer-ai \
     && useradd --system --uid 1000 --gid flixer-ai --home-dir /nonexistent --shell /usr/sbin/nologin flixer-ai \
@@ -44,6 +45,7 @@ RUN groupadd --system --gid 1000 flixer-ai \
     && chown -R 1000:1000 /data/ai
 
 USER 1000:1000
+ENV NUMBA_CACHE_DIR=/tmp/numba_cache
 
 EXPOSE 8094
 
