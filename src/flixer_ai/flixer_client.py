@@ -98,16 +98,27 @@ class FlixerClient:
     async def clear_recommendation_cache(self) -> None:
         await self._request_json("DELETE", "/api/internal/ai/recommendation-cache")
 
+    async def download_track_audio(self, item_id: str, dest_path: Path, timeout_seconds: float = 120.0) -> None:
+        path = f"/api/internal/ai/tracks/{quote(item_id, safe='')}/audio"
+        headers = self._signed_headers("GET", path)
+        try:
+            async with self._client.stream("GET", f"{self.settings.flixer_url}{path}", headers=headers, timeout=timeout_seconds) as response:
+                response.raise_for_status()
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                with dest_path.open("wb") as handle:
+                    async for chunk in response.aiter_bytes(chunk_size=65536):
+                        handle.write(chunk)
+        except (httpx.HTTPError, OSError) as error:
+            logger.warning("Flixer track audio download failed for %s: %s", item_id, error)
+            raise RuntimeError(f"Could not download source audio for track {item_id}.") from error
+
     async def _get_context(self, path: str) -> RecommendationContext:
         return RecommendationContext.model_validate(await self._get_json(path))
 
     async def _get_json(self, path: str) -> dict[str, object]:
         return await self._request_json("GET", path)
 
-    async def _request_json(
-        self, method: str, path: str, body: bytes = b"", *,
-        client: httpx.AsyncClient | None = None, origin: str | None = None,
-    ) -> dict[str, object]:
+    def _signed_headers(self, method: str, path: str, body: bytes = b"") -> dict[str, str]:
         secret = self.settings.internal_token
         if not secret:
             raise RuntimeError("The Flixer internal token is not configured.")
@@ -124,6 +135,13 @@ class FlixerClient:
             headers["traceparent"] = f"00-{current_trace}-{span}-{trace_flags.get()}"
         if body:
             headers["content-type"] = "application/json"
+        return headers
+
+    async def _request_json(
+        self, method: str, path: str, body: bytes = b"", *,
+        client: httpx.AsyncClient | None = None, origin: str | None = None,
+    ) -> dict[str, object]:
+        headers = self._signed_headers(method, path, body)
         try:
             response = await (client or self._client).request(method, f"{origin or self.settings.flixer_url}{path}", headers=headers, content=body or None)
             response.raise_for_status()

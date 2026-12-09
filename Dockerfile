@@ -13,15 +13,19 @@ WORKDIR /app
 
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY pyproject.toml .
 COPY VERSION .
 COPY src ./src
 
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir ".[karaoke]"
 
 RUN groupadd --system --gid 1000 flixer-ai \
     && useradd --system --uid 1000 --gid flixer-ai --home-dir /nonexistent --shell /usr/sbin/nologin flixer-ai \
-    && mkdir -p /data/ai/models \
+    && mkdir -p /data/ai/models /data/ai/karaoke \
     && chown -R 1000:1000 /data/ai
 
 USER 1000:1000

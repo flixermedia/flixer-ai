@@ -14,12 +14,15 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .activity import activity_feed
 from .config import Settings
 from .flixer_client import FlixerClient, secure_control_url, signature
+from .karaoke import KaraokeManager
+from .lyrics_sync import LyricsSyncService
 from .model_manager import ProfileManager
 from .monitoring import flush as flush_monitoring, initialize as initialize_monitoring, load_configuration as load_monitoring
 from .log_context import LogContextMiddleware
@@ -31,6 +34,10 @@ from .radio_dj import RadioDjGenerator
 from .radio_tts import RadioTtsEngine
 from .recommendation_cache import RecommendationCache, RecommendationRefreshRateLimited
 from .schemas import (
+    KaraokeSeparateRequest,
+    KaraokeStatusResponse,
+    LyricsAutoSyncJobResponse,
+    LyricsAutoSyncRequest,
     MediaItem,
     RadioDjScriptRequest,
     RadioDjScriptResponse,
@@ -68,6 +75,9 @@ class AdminConfiguration(BaseModel):
     profile: Literal["auto", "classic", "micro", "mini"]
     allow_downloads: bool
     cache_refresh_interval_minutes: int = Field(default=10, ge=1, le=1440)
+    karaoke_enabled: bool | None = None
+    karaoke_model: str | None = None
+    karaoke_cache_max_gb: float | None = Field(default=None, ge=0.1, le=500)
 
 
 async def load_runtime_configuration(client: FlixerClient) -> AdminConfiguration:
@@ -86,7 +96,18 @@ async def load_runtime_configuration(client: FlixerClient) -> AdminConfiguration
         or not 1 <= refresh_interval <= 1440
     ):
         raise RuntimeError("Flixer returned invalid AI runtime settings.")
-    return AdminConfiguration(enabled=enabled, profile=profile, allow_downloads=downloads, cache_refresh_interval_minutes=refresh_interval)
+    karaoke_enabled = config.get("karaokeEnabled")
+    karaoke_model = config.get("karaokeModel")
+    karaoke_cache_max_gb = config.get("karaokeCacheMaxGb")
+    return AdminConfiguration(
+        enabled=enabled,
+        profile=profile,
+        allow_downloads=downloads,
+        cache_refresh_interval_minutes=refresh_interval,
+        karaoke_enabled=karaoke_enabled if isinstance(karaoke_enabled, bool) else None,
+        karaoke_model=karaoke_model.strip() if isinstance(karaoke_model, str) and karaoke_model.strip() else None,
+        karaoke_cache_max_gb=float(karaoke_cache_max_gb) if isinstance(karaoke_cache_max_gb, (int, float)) and not isinstance(karaoke_cache_max_gb, bool) and karaoke_cache_max_gb >= 0.1 else None,
+    )
 
 
 async def retry_runtime_configuration(app: FastAPI, client: FlixerClient, generation: int) -> None:
@@ -141,6 +162,25 @@ def _radio_tts(request: Request) -> RadioTtsEngine:
 
 def _recommendation_cache(request: Request) -> RecommendationCache:
     return request.app.state.recommendation_cache
+
+
+def _karaoke_manager(request: Request) -> KaraokeManager:
+    return request.app.state.karaoke_manager
+
+
+def _lyrics_sync(request: Request) -> LyricsSyncService:
+    return request.app.state.lyrics_sync
+
+
+def _apply_karaoke_configuration(app: FastAPI, config: AdminConfiguration) -> None:
+    settings: Settings = app.state.settings
+    karaoke: KaraokeManager = app.state.karaoke_manager
+    karaoke.configure(
+        enabled=config.enabled and (config.karaoke_enabled if config.karaoke_enabled is not None else settings.karaoke_enabled),
+        model_name=config.karaoke_model or settings.karaoke_model,
+        cache_max_bytes=int(config.karaoke_cache_max_gb * 1024 * 1024 * 1024) if config.karaoke_cache_max_gb is not None else settings.karaoke_cache_max_bytes,
+        allow_downloads=config.allow_downloads,
+    )
 
 
 async def require_internal_auth(
@@ -219,6 +259,7 @@ async def lifespan(app: FastAPI):
             settings = replace(settings, enabled=config.enabled, recommender_profile=config.profile, allow_downloads=config.allow_downloads)
             app.state.settings = settings
             app.state.recommendation_cache.set_refresh_interval(config.cache_refresh_interval_minutes)
+            _apply_karaoke_configuration(app, config)
             logger.info("Loaded runtime AI configuration from Flixer.")
         except RuntimeError as error:
             retry_configuration = True
@@ -254,6 +295,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.radio_continuity = RadioContinuityEngine()
     app.state.radio_dj = RadioDjGenerator(app.state.settings.models_dir)
     app.state.radio_tts = RadioTtsEngine(app.state.settings.models_dir)
+    app.state.karaoke_manager = KaraokeManager(
+        app.state.settings.karaoke_dir or (app.state.settings.data_dir / "ai" / "karaoke"),
+        app.state.settings.models_dir,
+        enabled=app.state.settings.enabled and app.state.settings.karaoke_enabled,
+        model_name=app.state.settings.karaoke_model,
+        cache_max_bytes=app.state.settings.karaoke_cache_max_bytes,
+        stem_format=app.state.settings.karaoke_stem_format,
+        allow_downloads=app.state.settings.allow_downloads,
+    )
+    app.state.lyrics_sync = LyricsSyncService()
     app.state.runtime_configuration_lock = asyncio.Lock()
     app.state.runtime_configuration_generation = 0
 
@@ -277,12 +328,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         recommendation_cache: Annotated[RecommendationCache, Depends(_recommendation_cache)],
         radio_dj: Annotated[RadioDjGenerator, Depends(_radio_dj)],
         radio_tts: Annotated[RadioTtsEngine, Depends(_radio_tts)],
+        karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
     ):
         return {
             **manager.status,
             "recommendationCache": recommendation_cache.status,
             "radioDj": radio_dj.status,
             "radioTts": radio_tts.status,
+            "karaoke": karaoke.status,
         }
 
     @app.get("/admin/events", dependencies=[Depends(require_signed_admin)])
@@ -308,10 +361,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await recommendation_cache.clear(client)
             recommendation_cache.set_refresh_interval(config.cache_refresh_interval_minutes)
             app.state.settings = manager.settings
+            _apply_karaoke_configuration(app, config)
         return {
             "accepted": True,
             "status": manager.status,
             "recommendationCache": recommendation_cache.status,
+            "karaoke": app.state.karaoke_manager.status,
         }
 
     @app.post("/admin/retry", dependencies=[Depends(require_signed_admin)])
@@ -549,6 +604,151 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except RuntimeError as error:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
         return Response(content=wav_bytes, media_type="audio/wav")
+
+    @app.post("/v1/karaoke/separate", dependencies=[Depends(require_internal_auth)], response_model=KaraokeStatusResponse)
+    async def karaoke_separate(
+        request: KaraokeSeparateRequest,
+        karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
+        client: Annotated[FlixerClient, Depends(_flixer_client)],
+    ):
+        try:
+            return await karaoke.prepare(request.item_id, client, start_seconds=request.start_seconds)
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+
+    @app.get("/v1/karaoke/status/{item_id}", dependencies=[Depends(require_internal_auth)], response_model=KaraokeStatusResponse)
+    async def karaoke_status(
+        item_id: str,
+        karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
+    ):
+        try:
+            return karaoke.get_status(item_id)
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+
+    @app.get("/v1/karaoke/stems/{item_id}/{stem}", dependencies=[Depends(require_internal_auth)])
+    async def karaoke_stem(
+        item_id: str,
+        stem: Literal["vocals", "instrumental"],
+        karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
+    ):
+        try:
+            path, media_type = karaoke.stem_path(item_id, stem)
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        except FileNotFoundError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        return FileResponse(path=path, media_type=media_type)
+
+    @app.get("/v1/karaoke/chunks/{item_id}/{chunk_index}/{stem}", dependencies=[Depends(require_internal_auth)])
+    async def karaoke_chunk(
+        item_id: str,
+        chunk_index: int,
+        stem: Literal["vocals", "instrumental"],
+        karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
+    ):
+        try:
+            path, media_type = karaoke.chunk_path(item_id, chunk_index, stem)
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        except FileNotFoundError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        return FileResponse(path=path, media_type=media_type)
+
+    @app.delete("/v1/karaoke/cache", dependencies=[Depends(require_internal_auth)])
+    async def karaoke_clear_cache(
+        karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
+    ):
+        removed = await asyncio.to_thread(karaoke.clear_cache)
+        return {"cleared": True, "removedTracks": removed}
+
+    @app.post("/v1/lyrics/auto-sync", dependencies=[Depends(require_internal_auth)], response_model=LyricsAutoSyncJobResponse)
+    async def lyrics_auto_sync(
+        request: LyricsAutoSyncRequest,
+        lyrics_sync: Annotated[LyricsSyncService, Depends(_lyrics_sync)],
+        karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
+    ):
+        try:
+            return await lyrics_sync.start_auto_sync(
+                item_id=request.item_id,
+                audio_path=request.audio_path,
+                lyrics=request.lyrics,
+                mode=request.mode,
+                language=request.language,
+                karaoke=karaoke,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+
+    @app.get("/v1/lyrics/auto-sync/status/{item_id}", dependencies=[Depends(require_internal_auth)], response_model=LyricsAutoSyncJobResponse)
+    async def lyrics_auto_sync_status(
+        item_id: str,
+        lyrics_sync: Annotated[LyricsSyncService, Depends(_lyrics_sync)],
+    ):
+        return lyrics_sync.get_status(item_id)
+
+    @app.websocket("/v1/karaoke/ws/{item_id}")
+    async def karaoke_ws(websocket: WebSocket, item_id: str):
+        settings: Settings = websocket.app.state.settings
+        karaoke: KaraokeManager = websocket.app.state.karaoke_manager
+        token = websocket.headers.get("x-flixer-internal-token") or websocket.query_params.get("token")
+        if not settings.internal_token or not token or not secrets.compare_digest(token, settings.internal_token):
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        try:
+            async with karaoke.subscribe(item_id) as queue:
+                initial = karaoke.get_status(item_id)
+                await websocket.send_json({"type": "status", **initial})
+                if initial.get("status") in {"ready", "failed"}:
+                    return
+
+                async def read_commands() -> None:
+                    while True:
+                        msg = await websocket.receive_json()
+                        if isinstance(msg, dict) and msg.get("type") == "seek":
+                            seconds = msg.get("seconds")
+                            if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+                                karaoke.prioritize_seek(item_id, float(seconds))
+
+                reader = asyncio.create_task(read_commands())
+                try:
+                    while True:
+                        payload = await queue.get()
+                        await websocket.send_json(payload)
+                        if payload.get("status") in {"ready", "failed"}:
+                            return
+                finally:
+                    reader.cancel()
+        except (ValueError, WebSocketDisconnect):
+            return
+
+    @app.websocket("/v1/lyrics/ws/{item_id}")
+    async def lyrics_ws(websocket: WebSocket, item_id: str):
+        settings: Settings = websocket.app.state.settings
+        lyrics_sync: LyricsSyncService = websocket.app.state.lyrics_sync
+        token = websocket.headers.get("x-flixer-internal-token") or websocket.query_params.get("token")
+        if not settings.internal_token or not token or not secrets.compare_digest(token, settings.internal_token):
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        try:
+            async with lyrics_sync.subscribe(item_id) as queue:
+                initial = lyrics_sync.get_status(item_id)
+                await websocket.send_json({"type": "status", **initial})
+                if initial.get("status") in {"ready", "failed"}:
+                    return
+                while True:
+                    payload = await queue.get()
+                    await websocket.send_json(payload)
+                    if payload.get("status") in {"ready", "failed"}:
+                        return
+        except (ValueError, WebSocketDisconnect):
+            return
 
     return app
 

@@ -135,3 +135,59 @@ class RadioTtsSynthesizeRequest(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
     voice_id: str = Field(default="en_US-lessac-medium", min_length=1, max_length=128)
     allow_downloads: bool = True
+
+
+class KaraokeSeparateRequest(BaseModel):
+    item_id: str = Field(min_length=1, max_length=128)
+    start_seconds: float = Field(default=0.0, ge=0.0)
+
+
+class KaraokeStatusResponse(BaseModel):
+    itemId: str
+    status: Literal["idle", "processing", "ready", "failed"]
+    progress: int = Field(default=0, ge=0, le=100)
+    error: str | None = None
+    model: str | None = None
+    chunksReady: list[int] | None = None
+    totalChunks: int | None = None
+    chunkDurationSeconds: float = 10.0
+    durationSeconds: float | None = None
+
+
+class LyricsAutoSyncRequest(BaseModel):
+    item_id: str = Field(min_length=1, max_length=128)
+    audio_path: str = Field(min_length=1, max_length=2048)
+    lyrics: str = Field(default="")
+    mode: Literal["line", "word"] = "line"
+    language: str | None = Field(default=None, max_length=16)
+
+
+class LyricsAutoSyncWord(BaseModel):
+    text: str
+    timeMs: int | None = None
+    confidence: float | None = None
+    alternatives: list[str] = Field(default_factory=list)
+
+
+class LyricsAutoSyncLine(BaseModel):
+    text: str
+    timeMs: int | None = None
+    endMs: int | None = None
+    words: list[LyricsAutoSyncWord] = Field(default_factory=list)
+
+
+class LyricsAutoSyncResponse(BaseModel):
+    lrc: str
+    mode: Literal["line", "word"]
+    usedVocalStem: bool = False
+    lines: list[LyricsAutoSyncLine] = Field(default_factory=list)
+
+
+class LyricsAutoSyncJobResponse(BaseModel):
+    itemId: str
+    status: Literal["idle", "processing", "ready", "failed"]
+    progress: int = Field(default=0, ge=0, le=100)
+    stage: str | None = None
+    error: str | None = None
+    partialResult: LyricsAutoSyncResponse | None = None
+    result: LyricsAutoSyncResponse | None = None

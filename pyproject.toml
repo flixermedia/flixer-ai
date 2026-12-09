@@ -21,6 +21,8 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=8,<9"]
 radio = ["llama-cpp-python>=0.3,<1"]
+karaoke = ["audio-separator>=0.30,<1", "audioread>=3"]
+lyrics = ["faster-whisper>=1.1,<2", "stable-ts>=2.18,<3"]
 tts = [
     "piper-tts>=1.8.0",
 ]
