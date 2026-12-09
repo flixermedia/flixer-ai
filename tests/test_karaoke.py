@@ -56,6 +56,7 @@ def test_karaoke_prepare_and_stem_serving(tmp_path: Path, monkeypatch) -> None:
     def fake_encode(self, wav_path: Path, dest_path: Path) -> None:
         dest_path.write_bytes(b"OPUS:" + wav_path.read_bytes())
 
+    monkeypatch.setattr(KaraokeManager, "_probe_duration", lambda self, _p: 0.0)
     monkeypatch.setattr(KaraokeManager, "_separate_to_wavs", fake_separate)
     monkeypatch.setattr(KaraokeManager, "_encode_stem", fake_encode)
 
