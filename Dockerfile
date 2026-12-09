@@ -21,7 +21,11 @@ COPY pyproject.toml .
 COPY VERSION .
 COPY src ./src
 
-RUN pip install --no-cache-dir ".[karaoke]"
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && pip install --no-cache-dir ".[karaoke]" \
+    && apt-get purge -y --auto-remove gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --system --gid 1000 flixer-ai \
     && useradd --system --uid 1000 --gid flixer-ai --home-dir /nonexistent --shell /usr/sbin/nologin flixer-ai \
