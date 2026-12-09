@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from .activity import activity_feed
 from .config import Settings
+from .gpu_libs import GpuLibsManager
 from .flixer_client import FlixerClient, secure_control_url, signature
 from .karaoke import KaraokeManager
 from .lyrics_sync import LyricsSyncService
@@ -291,6 +292,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Flixer AI", version=runtime_version, lifespan=lifespan)
     app.add_middleware(LogContextMiddleware)
     app.state.settings = settings or Settings.from_env()
+    app.state.gpu_libs = GpuLibsManager(app.state.settings.data_dir)
     app.state.recommendation_cache = RecommendationCache()
     app.state.radio_continuity = RadioContinuityEngine()
     app.state.radio_dj = RadioDjGenerator(app.state.settings.models_dir)
@@ -336,7 +338,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "radioDj": radio_dj.status,
             "radioTts": radio_tts.status,
             "karaoke": karaoke.status,
+            "gpu": app.state.gpu_libs.status(),
         }
+
+    @app.get("/admin/gpu/status", dependencies=[Depends(require_signed_admin)])
+    async def admin_gpu_status():
+        return app.state.gpu_libs.status()
+
+    @app.post("/admin/gpu/install", dependencies=[Depends(require_signed_admin)])
+    async def admin_gpu_install():
+        return await app.state.gpu_libs.start_install()
 
     @app.get("/admin/events", dependencies=[Depends(require_signed_admin)])
     async def admin_events():
@@ -433,6 +444,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client: Annotated[FlixerClient, Depends(_flixer_client)],
         recommendation_cache: Annotated[RecommendationCache, Depends(_recommendation_cache)],
     ):
+        if not app.state.gpu_libs.is_ai_allowed():
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="GPU libraries are not installed yet. Install them in Admin > AI.")
         if not manager.settings.enabled:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI recommendations are disabled.")
 
@@ -460,6 +473,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client: Annotated[FlixerClient, Depends(_flixer_client)],
         recommendation_cache: Annotated[RecommendationCache, Depends(_recommendation_cache)],
     ):
+        if not app.state.gpu_libs.is_ai_allowed():
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="GPU libraries are not installed yet. Install them in Admin > AI.")
         if not manager.settings.enabled:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI recommendations are disabled.")
         request_key = hashlib.sha256(request.model_dump_json(exclude={"user_id"}, exclude_none=True).encode("utf-8")).hexdigest()
@@ -483,6 +498,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client: Annotated[FlixerClient, Depends(_flixer_client)],
         recommendation_cache: Annotated[RecommendationCache, Depends(_recommendation_cache)],
     ):
+        if not app.state.gpu_libs.is_ai_allowed():
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="GPU libraries are not installed yet. Install them in Admin > AI.")
         if not manager.settings.enabled:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI recommendations are disabled.")
 
@@ -515,6 +532,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
         client: Annotated[FlixerClient, Depends(_flixer_client)],
     ):
+        if not app.state.gpu_libs.is_ai_allowed():
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="GPU libraries are not installed yet. Install them in Admin > AI.")
         if not manager.settings.enabled:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI recommendations are disabled.")
         logger.info("Similar-title request started.")
@@ -611,6 +630,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
         client: Annotated[FlixerClient, Depends(_flixer_client)],
     ):
+        if not app.state.gpu_libs.is_ai_allowed():
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="GPU libraries are not installed yet. Install them in Admin > AI.")
         try:
             return await karaoke.prepare(request.item_id, client, start_seconds=request.start_seconds)
         except ValueError as error:
@@ -670,6 +691,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lyrics_sync: Annotated[LyricsSyncService, Depends(_lyrics_sync)],
         karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
     ):
+        if not app.state.gpu_libs.is_ai_allowed():
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="GPU libraries are not installed yet. Install them in Admin > AI.")
         try:
             return await lyrics_sync.start_auto_sync(
                 item_id=request.item_id,
@@ -749,6 +772,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         return
         except (ValueError, WebSocketDisconnect):
             return
+
+    @app.websocket("/v1/gpu/ws")
+    async def gpu_ws(websocket: WebSocket):
+        settings: Settings = websocket.app.state.settings
+        gpu_libs: GpuLibsManager = websocket.app.state.gpu_libs
+        token = websocket.headers.get("x-flixer-internal-token") or websocket.query_params.get("token")
+        if not settings.internal_token or not token or not secrets.compare_digest(token, settings.internal_token):
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        loop = asyncio.get_running_loop()
+        queue = gpu_libs.subscribe(loop)
+        try:
+            initial = gpu_libs.status()
+            await websocket.send_json({"type": "status", **initial})
+            while True:
+                payload = await queue.get()
+                await websocket.send_json({"type": "status", **payload})
+        except WebSocketDisconnect:
+            return
+        finally:
+            gpu_libs.unsubscribe(queue)
 
     return app
 

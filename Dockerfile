@@ -17,15 +17,26 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg libsndfile1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml .
-COPY VERSION .
-COPY src ./src
+COPY pyproject.toml VERSION ./
 
-RUN apt-get update \
+ARG TARGETARCH
+
+# Install CPU-only dependencies in their own cached layer before copying src/.
+# GPU libraries (onnxruntime-gpu, CUDA torch) are installed on demand into /data/ai/gpu-libs.
+RUN mkdir -p src/flixer_ai \
+    && touch src/flixer_ai/__init__.py \
+    && apt-get update \
     && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && if [ "$TARGETARCH" = "amd64" ]; then \
+         pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu; \
+       fi \
     && pip install --no-cache-dir ".[karaoke]" \
     && apt-get purge -y --auto-remove gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
+
+COPY src ./src
+
+RUN pip install --no-cache-dir --no-deps .
 
 RUN groupadd --system --gid 1000 flixer-ai \
     && useradd --system --uid 1000 --gid flixer-ai --home-dir /nonexistent --shell /usr/sbin/nologin flixer-ai \

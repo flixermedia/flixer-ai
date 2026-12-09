@@ -295,6 +295,16 @@ class LyricsSyncService:
             job["result"] = result
         self._notify_subscribers(item_id, {"type": "status", **dict(job)})
 
+    def _resolve_device(self) -> tuple[str, str]:
+        try:
+            import ctranslate2  # type: ignore[import-untyped]
+
+            if ctranslate2.get_cuda_device_count() > 0:
+                return "cuda", "float16"
+        except Exception:
+            pass
+        return "cpu", "int8"
+
     def _get_model(self) -> Any:
         with self._lock:
             if self._model is not None:
@@ -303,12 +313,23 @@ class LyricsSyncService:
                 import stable_whisper  # type: ignore[import-untyped]
             except ImportError as exc:
                 raise RuntimeError("stable-ts / faster-whisper is not installed in flixer-ai.") from exc
-            logger.info("Loading faster-whisper alignment model '%s' on CPU (int8)...", self.model_name)
-            self._model = stable_whisper.load_faster_whisper(
-                self.model_name,
-                device="cpu",
-                compute_type="int8",
-            )
+            device, compute_type = self._resolve_device()
+            logger.info("Loading faster-whisper alignment model '%s' on %s (%s)...", self.model_name, device, compute_type)
+            try:
+                self._model = stable_whisper.load_faster_whisper(
+                    self.model_name,
+                    device=device,
+                    compute_type=compute_type,
+                )
+            except Exception:
+                if device == "cpu":
+                    raise
+                logger.warning("CUDA Whisper load failed; falling back to CPU (int8).", exc_info=True)
+                self._model = stable_whisper.load_faster_whisper(
+                    self.model_name,
+                    device="cpu",
+                    compute_type="int8",
+                )
             return self._model
 
     def _get_faster_whisper_model(self) -> Any:
@@ -319,7 +340,14 @@ class LyricsSyncService:
                 from faster_whisper import WhisperModel  # type: ignore[import-untyped]
             except ImportError as exc:
                 raise RuntimeError("faster-whisper is not installed in flixer-ai.") from exc
-            self._fw_model = WhisperModel(self.model_name, device="cpu", compute_type="int8")
+            device, compute_type = self._resolve_device()
+            try:
+                self._fw_model = WhisperModel(self.model_name, device=device, compute_type=compute_type)
+            except Exception:
+                if device == "cpu":
+                    raise
+                logger.warning("CUDA WhisperModel load failed; falling back to CPU (int8).", exc_info=True)
+                self._fw_model = WhisperModel(self.model_name, device="cpu", compute_type="int8")
             return self._fw_model
 
     def _resolve_audio_source(
