@@ -47,7 +47,7 @@ Section: video
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: Flixer Media <hello@flixer.dev>
-Depends: python3 (>= 3.11), python3-venv, python3-pip
+Depends: python3 (>= 3.11), python3-venv, python3-pip, ffmpeg, libsndfile1
 Description: Flixer AI recommendations and metadata service (optional)
 EOF
 
@@ -57,7 +57,7 @@ set -e
 if ! getent group flixer >/dev/null 2>&1; then groupadd --system flixer; fi
 if ! getent passwd flixer >/dev/null 2>&1; then useradd --system --gid flixer --home-dir /var/lib/flixer --shell /usr/sbin/nologin flixer; fi
 python3 -m venv /opt/flixer/ai/venv
-/opt/flixer/ai/venv/bin/pip install --no-cache-dir /opt/flixer/ai
+/opt/flixer/ai/venv/bin/pip install --no-cache-dir --prefer-binary "/opt/flixer/ai[karaoke,lyrics]"
 chown -R flixer:flixer /opt/flixer/ai
 systemctl daemon-reload || true
 EOF
