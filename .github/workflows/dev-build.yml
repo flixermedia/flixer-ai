@@ -58,6 +58,11 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -98,6 +103,11 @@ jobs:
     steps:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -124,7 +134,7 @@ jobs:
             "ghcr.io/flixermedia/flixer-ai-dev@${ARM64_DIGEST}"
 
   deb:
-    needs: docker
+    needs: prepare
     strategy:
       matrix:
         arch: [amd64, arm64]
@@ -133,7 +143,7 @@ jobs:
       GH_TOKEN: ${{ secrets.BETA_APT_TOKEN || secrets.APT_DISPATCH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - run: ./deploy/deb/build-deb.sh "${{ needs.docker.outputs.deb_version }}" "${{ matrix.arch }}" dist-deb
+      - run: ./deploy/deb/build-deb.sh "${{ needs.prepare.outputs.deb_version }}" "${{ matrix.arch }}" dist-deb
       - name: Upload .deb to private beta APT release
         run: |
           if [ -z "$GH_TOKEN" ]; then echo "BETA_APT_TOKEN/APT_DISPATCH_TOKEN not set; skipping beta deb upload."; exit 0; fi
