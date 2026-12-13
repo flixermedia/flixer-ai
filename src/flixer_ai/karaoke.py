@@ -131,12 +131,15 @@ class KaraokeManager:
         model_name: str,
         cache_max_bytes: int,
         allow_downloads: bool,
+        stem_format: str | None = None,
     ) -> None:
         self.enabled = enabled
         if model_name and model_name != self.model_name:
             self.model_name = model_name
             self._separator = None
             self._separator_model = None
+        if stem_format and stem_format in STEM_FFMPEG_CODECS:
+            self.stem_format = stem_format
         self.cache_max_bytes = max(100 * 1024 * 1024, cache_max_bytes)
         self.allow_downloads = allow_downloads
 
@@ -679,6 +682,7 @@ class KaraokeManager:
         return {
             "enabled": self.enabled,
             "model": self.model_name,
+            "modelLoaded": self._separator is not None,
             "stemFormat": self.stem_format,
             "cacheMaxBytes": self.cache_max_bytes,
             "cacheBytes": cache_bytes,

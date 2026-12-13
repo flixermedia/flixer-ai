@@ -79,6 +79,16 @@ class AdminConfiguration(BaseModel):
     karaoke_enabled: bool | None = None
     karaoke_model: str | None = None
     karaoke_cache_max_gb: float | None = Field(default=None, ge=0.1, le=500)
+    karaoke_stem_format: Literal["opus", "m4a", "mp3"] | None = None
+    lyrics_sync_enabled: bool = True
+    lyrics_sync_model: Literal["tiny", "base", "small", "medium", "large-v3"] = "base"
+    lyrics_sync_compute_type: Literal["auto", "float16", "int8"] = "auto"
+    lyrics_sync_idle_unload_seconds: int = Field(default=0, ge=0, le=86400)
+    radio_dj_idle_unload_seconds: int = Field(default=300, ge=0, le=86400)
+    compute_mode: Literal["auto", "gpu", "cpu"] = "auto"
+    gpu_device_index: int | None = Field(default=None, ge=0, le=64)
+    cpu_threads: int = Field(default=0, ge=0, le=512)
+    cuda_version: Literal["auto", "cu121", "cu124", "cu126", "cu128", "latest"] = "auto"
 
 
 async def load_runtime_configuration(client: FlixerClient) -> AdminConfiguration:
@@ -100,6 +110,16 @@ async def load_runtime_configuration(client: FlixerClient) -> AdminConfiguration
     karaoke_enabled = config.get("karaokeEnabled")
     karaoke_model = config.get("karaokeModel")
     karaoke_cache_max_gb = config.get("karaokeCacheMaxGb")
+    karaoke_stem_format = config.get("karaokeStemFormat")
+    lyrics_sync_enabled = config.get("lyricsSyncEnabled")
+    lyrics_sync_model = config.get("lyricsSyncModel")
+    lyrics_sync_compute_type = config.get("lyricsSyncComputeType")
+    lyrics_sync_idle_unload_seconds = config.get("lyricsSyncIdleUnloadSeconds")
+    radio_dj_idle_unload_seconds = config.get("radioDjIdleUnloadSeconds")
+    compute_mode = config.get("computeMode")
+    gpu_device_index = config.get("gpuDeviceIndex")
+    cpu_threads = config.get("cpuThreads")
+    cuda_version = config.get("cudaVersion")
     return AdminConfiguration(
         enabled=enabled,
         profile=profile,
@@ -108,6 +128,16 @@ async def load_runtime_configuration(client: FlixerClient) -> AdminConfiguration
         karaoke_enabled=karaoke_enabled if isinstance(karaoke_enabled, bool) else None,
         karaoke_model=karaoke_model.strip() if isinstance(karaoke_model, str) and karaoke_model.strip() else None,
         karaoke_cache_max_gb=float(karaoke_cache_max_gb) if isinstance(karaoke_cache_max_gb, (int, float)) and not isinstance(karaoke_cache_max_gb, bool) and karaoke_cache_max_gb >= 0.1 else None,
+        karaoke_stem_format=karaoke_stem_format if isinstance(karaoke_stem_format, str) and karaoke_stem_format in {"opus", "m4a", "mp3"} else None,
+        lyrics_sync_enabled=lyrics_sync_enabled if isinstance(lyrics_sync_enabled, bool) else True,
+        lyrics_sync_model=lyrics_sync_model if isinstance(lyrics_sync_model, str) and lyrics_sync_model in {"tiny", "base", "small", "medium", "large-v3"} else "base",
+        lyrics_sync_compute_type=lyrics_sync_compute_type if isinstance(lyrics_sync_compute_type, str) and lyrics_sync_compute_type in {"auto", "float16", "int8"} else "auto",
+        lyrics_sync_idle_unload_seconds=lyrics_sync_idle_unload_seconds if isinstance(lyrics_sync_idle_unload_seconds, int) and not isinstance(lyrics_sync_idle_unload_seconds, bool) and lyrics_sync_idle_unload_seconds >= 0 else 0,
+        radio_dj_idle_unload_seconds=radio_dj_idle_unload_seconds if isinstance(radio_dj_idle_unload_seconds, int) and not isinstance(radio_dj_idle_unload_seconds, bool) and radio_dj_idle_unload_seconds >= 0 else 300,
+        compute_mode=compute_mode if isinstance(compute_mode, str) and compute_mode in {"auto", "gpu", "cpu"} else "auto",
+        gpu_device_index=gpu_device_index if isinstance(gpu_device_index, int) and not isinstance(gpu_device_index, bool) and gpu_device_index >= 0 else None,
+        cpu_threads=cpu_threads if isinstance(cpu_threads, int) and not isinstance(cpu_threads, bool) and cpu_threads >= 0 else 0,
+        cuda_version=cuda_version if isinstance(cuda_version, str) and cuda_version in {"auto", "cu121", "cu124", "cu126", "cu128", "latest"} else "auto",
     )
 
 
@@ -173,6 +203,23 @@ def _lyrics_sync(request: Request) -> LyricsSyncService:
     return request.app.state.lyrics_sync
 
 
+def _apply_compute_configuration(app: FastAPI, config: AdminConfiguration) -> None:
+    app.state.gpu_libs.configure_compute(config.compute_mode, config.gpu_device_index, config.cpu_threads, config.cuda_version)
+    os.environ["FLIXER_AI_COMPUTE_MODE"] = config.compute_mode
+    if config.compute_mode == "cpu":
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    elif config.gpu_device_index is not None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = str(config.gpu_device_index)
+    else:
+        os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+    if config.cpu_threads > 0:
+        os.environ["OMP_NUM_THREADS"] = str(config.cpu_threads)
+        os.environ["MKL_NUM_THREADS"] = str(config.cpu_threads)
+    else:
+        os.environ.pop("OMP_NUM_THREADS", None)
+        os.environ.pop("MKL_NUM_THREADS", None)
+
+
 def _apply_karaoke_configuration(app: FastAPI, config: AdminConfiguration) -> None:
     settings: Settings = app.state.settings
     karaoke: KaraokeManager = app.state.karaoke_manager
@@ -181,7 +228,18 @@ def _apply_karaoke_configuration(app: FastAPI, config: AdminConfiguration) -> No
         model_name=config.karaoke_model or settings.karaoke_model,
         cache_max_bytes=int(config.karaoke_cache_max_gb * 1024 * 1024 * 1024) if config.karaoke_cache_max_gb is not None else settings.karaoke_cache_max_bytes,
         allow_downloads=config.allow_downloads,
+        stem_format=config.karaoke_stem_format or settings.karaoke_stem_format,
     )
+
+
+def _apply_lyrics_and_radio_configuration(app: FastAPI, config: AdminConfiguration) -> None:
+    app.state.lyrics_sync.configure(
+        enabled=config.enabled and config.lyrics_sync_enabled,
+        model_name=config.lyrics_sync_model,
+        compute_type=config.lyrics_sync_compute_type,
+        idle_unload_seconds=config.lyrics_sync_idle_unload_seconds,
+    )
+    app.state.radio_dj.configure(idle_unload_seconds=config.radio_dj_idle_unload_seconds)
 
 
 async def require_internal_auth(
@@ -261,6 +319,13 @@ async def lifespan(app: FastAPI):
             app.state.settings = settings
             app.state.recommendation_cache.set_refresh_interval(config.cache_refresh_interval_minutes)
             _apply_karaoke_configuration(app, config)
+            _apply_lyrics_and_radio_configuration(app, config)
+            _apply_compute_configuration(app, config)
+            if app.state.gpu_libs.gpu_detected() and app.state.gpu_libs.is_installed() and config.compute_mode != "cpu":
+                from .gpu_libs import resolve_cuda_tag
+                desired_tag = resolve_cuda_tag(config.cuda_version)
+                if app.state.gpu_libs.installed_cuda_version() != desired_tag:
+                    await app.state.gpu_libs.start_install(config.cuda_version, force=True)
             logger.info("Loaded runtime AI configuration from Flixer.")
         except RuntimeError as error:
             retry_configuration = True
@@ -331,6 +396,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         radio_dj: Annotated[RadioDjGenerator, Depends(_radio_dj)],
         radio_tts: Annotated[RadioTtsEngine, Depends(_radio_tts)],
         karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
+        lyrics_sync: Annotated[LyricsSyncService, Depends(_lyrics_sync)],
     ):
         return {
             **manager.status,
@@ -338,6 +404,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "radioDj": radio_dj.status,
             "radioTts": radio_tts.status,
             "karaoke": karaoke.status,
+            "lyricsSync": lyrics_sync.status,
             "gpu": app.state.gpu_libs.status(),
         }
 
@@ -373,12 +440,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             recommendation_cache.set_refresh_interval(config.cache_refresh_interval_minutes)
             app.state.settings = manager.settings
             _apply_karaoke_configuration(app, config)
+            _apply_lyrics_and_radio_configuration(app, config)
+            _apply_compute_configuration(app, config)
+            if app.state.gpu_libs.gpu_detected() and app.state.gpu_libs.is_installed() and config.compute_mode != "cpu":
+                from .gpu_libs import resolve_cuda_tag
+                desired_tag = resolve_cuda_tag(config.cuda_version)
+                if app.state.gpu_libs.installed_cuda_version() != desired_tag:
+                    await app.state.gpu_libs.start_install(config.cuda_version, force=True)
         return {
             "accepted": True,
             "status": manager.status,
             "recommendationCache": recommendation_cache.status,
             "karaoke": app.state.karaoke_manager.status,
+            "lyricsSync": app.state.lyrics_sync.status,
+            "radioDj": app.state.radio_dj.status,
         }
+
+    @app.post("/admin/recommendations/clear", dependencies=[Depends(require_signed_admin)])
+    async def clear_recommendations_cache(
+        recommendation_cache: Annotated[RecommendationCache, Depends(_recommendation_cache)],
+        client: Annotated[FlixerClient, Depends(_flixer_client)],
+    ):
+        await recommendation_cache.clear(client)
+        return {"cleared": True, "recommendationCache": recommendation_cache.status}
 
     @app.post("/admin/retry", dependencies=[Depends(require_signed_admin)])
     async def retry_model(
@@ -393,6 +477,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
         await recommendation_cache.clear(client)
         return {"accepted": True, "status": manager.status}
+
+    @app.post("/admin/models/download", dependencies=[Depends(require_signed_admin)])
+    async def download_model(
+        payload: Annotated[dict[str, str], Body()],
+        manager: Annotated[ProfileManager, Depends(_profile_manager)],
+        radio_dj: Annotated[RadioDjGenerator, Depends(_radio_dj)],
+        karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
+        lyrics_sync: Annotated[LyricsSyncService, Depends(_lyrics_sync)],
+    ):
+        target = (payload.get("target") or "").strip()
+        try:
+            if target == "radio_dj":
+                await asyncio.to_thread(radio_dj.download_model)
+            elif target == "karaoke":
+                await asyncio.to_thread(karaoke._get_separator, karaoke.models_dir)
+            elif target == "lyrics_sync":
+                await asyncio.to_thread(lyrics_sync._get_model)
+            elif target == "recommender":
+                await manager.retry()
+            else:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported model target.")
+        except HTTPException:
+            raise
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        except Exception as error:
+            logger.warning("Failed to download/load model '%s': %s", target, error)
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+        return {"accepted": True, "target": target}
 
     async def generate_recommendations(
         user_id: UUID,
@@ -794,6 +907,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
         finally:
             gpu_libs.unsubscribe(queue)
+
+    @app.websocket("/v1/admin/ws")
+    async def admin_ws(websocket: WebSocket):
+        settings: Settings = websocket.app.state.settings
+        gpu_libs: GpuLibsManager = websocket.app.state.gpu_libs
+        token = websocket.headers.get("x-flixer-internal-token") or websocket.query_params.get("token")
+        if not settings.internal_token or not token or not secrets.compare_digest(token, settings.internal_token):
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        loop = asyncio.get_running_loop()
+        activity_queue = activity_feed.subscribe(loop)
+        gpu_queue = gpu_libs.subscribe(loop)
+
+        def build_snapshot() -> dict[str, Any]:
+            manager: ProfileManager = websocket.app.state.profile_manager
+            recommendation_cache: RecommendationCache = websocket.app.state.recommendation_cache
+            radio_dj: RadioDjGenerator = websocket.app.state.radio_dj
+            radio_tts: RadioTtsEngine = websocket.app.state.radio_tts
+            karaoke: KaraokeManager = websocket.app.state.karaoke
+            lyrics_sync: LyricsSyncService = websocket.app.state.lyrics_sync
+            service_status = {
+                **manager.status,
+                "recommendationCache": recommendation_cache.status,
+                "radioDj": radio_dj.status,
+                "radioTts": radio_tts.status,
+                "karaoke": karaoke.status,
+                "lyricsSync": lyrics_sync.status,
+                "gpu": gpu_libs.status(),
+            }
+            return {
+                "type": "snapshot",
+                "service": service_status,
+                "events": activity_feed.read()["events"],
+            }
+
+        try:
+            await websocket.send_json(build_snapshot())
+            while True:
+                t1 = asyncio.create_task(activity_queue.get())
+                t2 = asyncio.create_task(gpu_queue.get())
+                done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+                for task in pending:
+                    task.cancel()
+                for task in done:
+                    task.result()
+                # Coalesce bursts of log/status updates into a single snapshot.
+                await asyncio.sleep(0.1)
+                while not activity_queue.empty():
+                    activity_queue.get_nowait()
+                while not gpu_queue.empty():
+                    gpu_queue.get_nowait()
+                await websocket.send_json(build_snapshot())
+        except WebSocketDisconnect:
+            return
+        finally:
+            activity_feed.unsubscribe(activity_queue)
+            gpu_libs.unsubscribe(gpu_queue)
 
     return app
 

@@ -15,8 +15,8 @@ from .schemas import RadioDjScriptRequest, RadioDjScriptResponse, RadioTrackCand
 
 logger = logging.getLogger("flixer_ai.radio_dj")
 
-_DJ_MODEL_REPO = "HuggingFaceTB/SmolLM2-360M-Instruct-GGUF"
-_DJ_MODEL_FILE = "smollm2-360m-instruct-q4_k_m.gguf"
+_DJ_MODEL_REPO = "bartowski/SmolLM2-360M-Instruct-GGUF"
+_DJ_MODEL_FILE = "SmolLM2-360M-Instruct-Q4_K_M.gguf"
 _DJ_IDLE_UNLOAD_SECONDS = 300.0
 
 try:
@@ -41,7 +41,12 @@ class RadioDjGenerator:
         self._rng = rng or random.Random()
         self._llm: Any = None
         self._last_used_at: float = 0.0
+        self.idle_unload_seconds: float = _DJ_IDLE_UNLOAD_SECONDS
         self._lock = asyncio.Lock()
+
+    def configure(self, *, idle_unload_seconds: int | None = None) -> None:
+        if idle_unload_seconds is not None and idle_unload_seconds >= 0:
+            self.idle_unload_seconds = float(idle_unload_seconds)
 
     @property
     def status(self) -> dict[str, Any]:
@@ -51,10 +56,11 @@ class RadioDjGenerator:
             "modelFilePresent": model_path.exists(),
             "modelLoaded": self._llm is not None,
             "modelName": _DJ_MODEL_FILE if Llama is not None else "template-only",
+            "idleUnloadSeconds": int(self.idle_unload_seconds),
         }
 
     def unload_if_idle(self) -> bool:
-        if self._llm is not None and (time.monotonic() - self._last_used_at) > _DJ_IDLE_UNLOAD_SECONDS:
+        if self.idle_unload_seconds > 0 and self._llm is not None and (time.monotonic() - self._last_used_at) > self.idle_unload_seconds:
             self._llm = None
             logger.info("Unloaded idle radio DJ LLM to free memory.")
             return True
@@ -94,6 +100,22 @@ class RadioDjGenerator:
 
         parsed = self._parse_llm_output(raw, req)
         return parsed
+
+    def download_model(self) -> dict[str, Any]:
+        model_path = self.models_dir / _DJ_MODEL_FILE
+        if not model_path.exists():
+            self.models_dir.mkdir(parents=True, exist_ok=True)
+            url = f"https://huggingface.co/{_DJ_MODEL_REPO}/resolve/main/{_DJ_MODEL_FILE}"
+            logger.info("Downloading lightweight radio DJ model %s...", _DJ_MODEL_FILE)
+            tmp_path = model_path.with_suffix(".tmp")
+            with httpx.stream("GET", url, follow_redirects=True, timeout=180.0) as resp:
+                resp.raise_for_status()
+                with tmp_path.open("wb") as handle:
+                    for chunk in resp.iter_bytes():
+                        handle.write(chunk)
+            tmp_path.replace(model_path)
+            logger.info("Downloaded lightweight radio DJ model %s.", _DJ_MODEL_FILE)
+        return self.status
 
     def _ensure_llm(self, allow_downloads: bool) -> Any:
         if self._llm is not None:

@@ -74,14 +74,23 @@ def prepare_lines(raw_lyrics: str) -> list[dict[str, Any]]:
     return prepared
 
 
+def _next_syncable_start(lines: list[dict[str, Any]], index: int) -> int | None:
+    for candidate in lines[index + 1 :]:
+        if candidate.get("syncable") and candidate.get("timeMs") is not None:
+            return int(candidate["timeMs"])
+    return None
+
+
 def serialize_aligned_lines(lines: list[dict[str, Any]], mode: Literal["line", "word"]) -> str:
     out: list[str] = []
-    for line in lines:
+    for idx, line in enumerate(lines):
         if not line.get("syncable"):
             out.append(line.get("text", ""))
             continue
         time_ms = line.get("timeMs")
         end_ms = line.get("endMs")
+        next_start = _next_syncable_start(lines, idx)
+        emit_end = end_ms is not None and (next_start is None or end_ms + 300 < next_start)
         words = line.get("words") or []
         if mode == "word" and any(w.get("timeMs") is not None for w in words):
             first_word_ms = next((w["timeMs"] for w in words if w.get("timeMs") is not None), None)
@@ -92,13 +101,13 @@ def serialize_aligned_lines(lines: list[dict[str, Any]], mode: Literal["line", "
             ).strip()
             if line_start is not None:
                 out.append(f"[{format_lrc_ms(line_start)}]{body}")
-                if end_ms is not None and end_ms > line_start:
+                if emit_end and end_ms is not None and end_ms > line_start:
                     out.append(f"[{format_lrc_ms(end_ms)}]")
             else:
                 out.append(line.get("text", ""))
         elif time_ms is not None:
             out.append(f"[{format_lrc_ms(time_ms)}]{line.get('text', '')}")
-            if end_ms is not None and end_ms > time_ms:
+            if emit_end and end_ms is not None and end_ms > time_ms:
                 out.append(f"[{format_lrc_ms(end_ms)}]")
         else:
             out.append(line.get("text", ""))
@@ -203,9 +212,66 @@ def annotate_word_possibilities(
                 ref["alternatives"] = [ref["text"], ai_joined]
 
 
+_LINE_BREAK_PUNCTUATION = (",", ".", "!", "?", ";", ":")
+
+
+def split_transcribed_words_into_lines(
+    words: list[dict[str, Any]],
+    *,
+    pause_gap_ms: int = 1200,
+    max_words: int = 14,
+) -> list[dict[str, Any]]:
+    lines: list[dict[str, Any]] = []
+    current: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        if not current:
+            return
+        line_start = next((w["timeMs"] for w in current if w.get("timeMs") is not None), None)
+        last_end = current[-1].get("_endMs")
+        line_end = last_end if last_end is not None else current[-1].get("timeMs")
+        clean_words = [
+            {
+                "text": w["text"],
+                "timeMs": w["timeMs"],
+                "confidence": w.get("confidence"),
+                "alternatives": w.get("alternatives") or [],
+            }
+            for w in current
+        ]
+        lines.append({
+            "text": " ".join(w["text"] for w in clean_words),
+            "timeMs": line_start,
+            "endMs": line_end,
+            "words": clean_words,
+            "syncable": True,
+        })
+        current.clear()
+
+    for w in words:
+        if current:
+            prev_end = current[-1].get("_endMs")
+            if prev_end is None:
+                prev_end = current[-1].get("timeMs")
+            cur_start = w.get("timeMs")
+            gap_threshold = 400 if w.get("_segStart") else pause_gap_ms
+            if prev_end is not None and cur_start is not None and (cur_start - prev_end) >= gap_threshold:
+                flush()
+        current.append(w)
+        stripped = w["text"].rstrip("\"'”’)]")
+        if stripped.endswith(_LINE_BREAK_PUNCTUATION) or len(current) >= max_words:
+            flush()
+
+    flush()
+    return lines
+
+
 class LyricsSyncService:
     def __init__(self, model_name: str | None = None) -> None:
         self.model_name = (model_name or os.getenv("FLIXER_AI_LYRICS_MODEL") or "base").strip()
+        self.enabled = True
+        self.compute_type = "auto"
+        self.idle_unload_seconds = 0
         self._lock = threading.Lock()
         self._model: Any = None
         self._fw_model: Any = None
@@ -252,6 +318,40 @@ class LyricsSyncService:
         else:
             loop.call_soon_threadsafe(_deliver)
 
+    def configure(
+        self,
+        *,
+        enabled: bool | None = None,
+        model_name: str | None = None,
+        compute_type: str | None = None,
+        idle_unload_seconds: int | None = None,
+    ) -> None:
+        with self._lock:
+            if enabled is not None:
+                self.enabled = enabled
+            if model_name and model_name != self.model_name:
+                self.model_name = model_name
+                self._model = None
+                self._fw_model = None
+            if compute_type in {"auto", "float16", "int8"} and compute_type != self.compute_type:
+                self.compute_type = compute_type
+                self._model = None
+                self._fw_model = None
+            if idle_unload_seconds is not None and idle_unload_seconds >= 0:
+                self.idle_unload_seconds = idle_unload_seconds
+
+    @property
+    def status(self) -> dict[str, Any]:
+        active_jobs = sum(1 for job in self._jobs.values() if job.get("status") == "processing")
+        return {
+            "enabled": self.enabled,
+            "model": self.model_name,
+            "computeType": self.compute_type,
+            "idleUnloadSeconds": self.idle_unload_seconds,
+            "modelLoaded": self._model is not None,
+            "activeJobs": active_jobs,
+        }
+
     def get_status(self, item_id: str) -> dict[str, Any]:
         job = self._jobs.get(item_id)
         if not job:
@@ -296,11 +396,14 @@ class LyricsSyncService:
         self._notify_subscribers(item_id, {"type": "status", **dict(job)})
 
     def _resolve_device(self) -> tuple[str, str]:
+        override_ct = self.compute_type if self.compute_type in {"float16", "int8"} else None
+        if os.getenv("FLIXER_AI_COMPUTE_MODE", "auto").strip().lower() == "cpu":
+            return "cpu", "int8" if override_ct == "float16" or override_ct is None else override_ct
         try:
             import ctranslate2  # type: ignore[import-untyped]
 
             if ctranslate2.get_cuda_device_count() > 0:
-                return "cuda", "float16"
+                return "cuda", override_ct or "float16"
         except Exception:
             pass
         return "cpu", "int8"
@@ -481,32 +584,35 @@ class LyricsSyncService:
             tx_kwargs["language"] = language
         segments_iter, info = fw_model.transcribe(audio, **tx_kwargs)
         dur = float(getattr(info, "duration", 0.0) or total_seconds or 0.0)
+        all_words: list[dict[str, Any]] = []
         transcribed: list[dict[str, Any]] = []
         for seg in segments_iter:
             seg_text = str(getattr(seg, "text", "")).strip()
             if not seg_text:
                 continue
-            words_out: list[dict[str, Any]] = []
-            for w in getattr(seg, "words", None) or []:
-                wt = str(getattr(w, "word", "")).strip()
-                if wt:
-                    prob_raw = getattr(w, "probability", None)
-                    words_out.append({
-                        "text": wt,
-                        "timeMs": max(0, round(float(getattr(w, "start", 0.0)) * 1000)),
-                        "confidence": round(float(prob_raw), 3) if prob_raw is not None else None,
-                        "alternatives": [],
-                    })
-            if not words_out:
-                words_out = [{"text": w, "timeMs": None, "confidence": None, "alternatives": []} for w in seg_text.split() if w]
+            seg_words = [w for w in (getattr(seg, "words", None) or []) if str(getattr(w, "word", "")).strip()]
             seg_end = float(getattr(seg, "end", 0.0))
-            transcribed.append({
-                "text": seg_text,
-                "timeMs": max(0, round(float(getattr(seg, "start", 0.0)) * 1000)),
-                "endMs": max(0, round(seg_end * 1000)),
-                "words": words_out,
-                "syncable": True,
-            })
+            seg_end_ms = max(0, round(seg_end * 1000))
+            words_out: list[dict[str, Any]] = []
+            for idx, w in enumerate(seg_words):
+                wt = str(getattr(w, "word", "")).strip()
+                prob_raw = getattr(w, "probability", None)
+                start_ms = max(0, round(float(getattr(w, "start", 0.0)) * 1000))
+                raw_end = getattr(w, "end", None)
+                end_ms = max(start_ms, round(float(raw_end) * 1000)) if raw_end is not None else (max(start_ms, seg_end_ms) if idx == len(seg_words) - 1 else start_ms)
+                words_out.append({
+                    "text": wt,
+                    "timeMs": start_ms,
+                    "_endMs": end_ms,
+                    "_segStart": idx == 0,
+                    "confidence": round(float(prob_raw), 3) if prob_raw is not None else None,
+                    "alternatives": [],
+                })
+            if not words_out:
+                seg_start_ms = max(0, round(float(getattr(seg, "start", 0.0)) * 1000))
+                words_out = [{"text": w, "timeMs": seg_start_ms, "_endMs": seg_end_ms, "_segStart": i == 0, "confidence": None, "alternatives": []} for i, w in enumerate(seg_text.split()) if w]
+            all_words.extend(words_out)
+            transcribed = split_transcribed_words_into_lines(all_words)
             if on_progress:
                 pct = 30 + round(max(0.0, min(1.0, seg_end / dur)) * 65) if dur > 0 else 60
                 stage_msg = f"Transcribing lyrics ({format_mmss(seg_end)} / {format_mmss(dur)})…" if dur > 0 else f"Transcribing lyrics ({len(transcribed)} lines)…"

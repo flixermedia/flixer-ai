@@ -201,3 +201,22 @@ def test_lyrics_auto_sync_async_job_endpoints(tmp_path: Path):
             time.sleep(0.05)
         else:
             raise AssertionError("Auto-sync job did not finish in time")
+
+
+def test_split_transcribed_words_by_punctuation_and_pauses():
+    from flixer_ai.lyrics_sync import split_transcribed_words_into_lines
+
+    words = [
+        {"text": "Hello", "timeMs": 1000, "_endMs": 1300, "confidence": 0.9, "alternatives": []},
+        {"text": "world,", "timeMs": 1320, "_endMs": 1600, "confidence": 0.9, "alternatives": []},
+        {"text": "coffee", "timeMs": 1620, "_endMs": 1900, "confidence": 0.9, "alternatives": []},
+        {"text": "is", "timeMs": 1920, "_endMs": 2050, "confidence": 0.9, "alternatives": []},
+        {"text": "cold", "timeMs": 2060, "_endMs": 2300, "confidence": 0.9, "alternatives": []},
+        {"text": "next", "timeMs": 3800, "_endMs": 4100, "confidence": 0.9, "alternatives": []},
+        {"text": "verse!", "timeMs": 4120, "_endMs": 4500, "confidence": 0.9, "alternatives": []},
+    ]
+    lines = split_transcribed_words_into_lines(words)
+    assert [l["text"] for l in lines] == ["Hello world,", "coffee is cold", "next verse!"]
+    lrc = serialize_aligned_lines(lines, "word")
+    assert "\n[00:01.60]\n" not in lrc
+    assert "[00:02.30]\n[00:03.80]" in lrc

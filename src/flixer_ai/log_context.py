@@ -47,13 +47,25 @@ class LogContextMiddleware:
                 status = message["status"]
             await send(message)
 
+        method = str(scope.get("method") or "GET").upper()
+        path = str(scope.get("path") or "/")
         try:
             await self.app(scope, receive, send_with_status)
         finally:
             try:
+                duration_ms = round((time.monotonic() - started) * 1000, 3)
                 _logger.info(
-                    "AI HTTP request completed.",
-                    extra={"duration_ms": round((time.monotonic() - started) * 1000, 3), "status_code": status},
+                    "%s %s -> %d (%.1fms)",
+                    method,
+                    path,
+                    status,
+                    duration_ms,
+                    extra={
+                        "duration_ms": duration_ms,
+                        "status_code": status,
+                        "http_method": method,
+                        "http_path": path,
+                    },
                 )
             finally:
                 trace_flags.reset(flags_token)
