@@ -46,7 +46,7 @@ async def load_configuration(base_url: str) -> None:
     async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
         while True:
             try:
-                response = await client.get(f"{base_url.rstrip('/')}/api/sentry/config/ai")
+                response = await client.get(f"{base_url.rstrip('/')}/api/v1/sentry/config/ai")
                 response.raise_for_status()
                 config = response.json()
                 if not isinstance(config, dict) or not isinstance(config.get("enabled"), bool):

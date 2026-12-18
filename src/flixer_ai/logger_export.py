@@ -102,7 +102,7 @@ def _logger_ssl_context() -> ssl.SSLContext:
 class LoggerHandler(logging.Handler):
     def __init__(self, endpoint: str, token: str, config_path: Path | None = None):
         super().__init__()
-        self.endpoint = endpoint + "/api/logs/batch"
+        self.endpoint = endpoint + "/api/v1/logs"
         self.token = token
         self._config_path = config_path
         self._next_config_check = time.monotonic() + _CONFIG_REFRESH_SECONDS
@@ -244,11 +244,11 @@ class LoggerHandler(logging.Handler):
             self._config_available = False
             return "unavailable"
         endpoint, token = config
-        changed = self.endpoint != endpoint + "/api/logs/batch" or self.token != token
+        changed = self.endpoint != endpoint + "/api/v1/logs" or self.token != token
         if changed:
             with self._generation_lock:
                 self._generation += 1
-        self.endpoint = endpoint + "/api/logs/batch"
+        self.endpoint = endpoint + "/api/v1/logs"
         self.token = token
         if not self._config_available:
             _report("configuration restored; export resumed")

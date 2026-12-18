@@ -3,10 +3,15 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic.alias_generators import to_camel
 
 
-class RecommendationFilters(BaseModel):
+class CamelModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+class RecommendationFilters(CamelModel):
     types: list[str] | None = Field(default=None, max_length=7)
     genres: list[str] | None = Field(default=None, max_length=30)
     year_from: int | None = Field(default=None, ge=1800, le=2200)
@@ -19,20 +24,20 @@ class RecommendationFilters(BaseModel):
         return self
 
 
-class RecommendRequest(BaseModel):
+class RecommendRequest(CamelModel):
     user_id: UUID
     limit: int = Field(default=20, ge=1, le=100)
     filters: RecommendationFilters | None = None
 
 
-class SimilarRequest(BaseModel):
+class SimilarRequest(CamelModel):
     item_id: UUID
     user_id: UUID | None = None
     limit: int = Field(default=20, ge=1, le=100)
     filters: RecommendationFilters | None = None
 
 
-class MediaItem(BaseModel):
+class MediaItem(CamelModel):
     id: str
     type: str
     title: str
@@ -63,24 +68,24 @@ class RecommendationFeedbackItem(MediaItem):
     feedback: Literal["dismiss", "more_like_this", "less_like_this"]
 
 
-class RecommendationContext(BaseModel):
+class RecommendationContext(CamelModel):
     candidates: list[MediaItem] = Field(default_factory=list)
     history: list[WatchHistoryItem] = Field(default_factory=list)
     favorites: list[FavoriteItem] = Field(default_factory=list)
     feedback: list[RecommendationFeedbackItem] = Field(default_factory=list)
 
 
-class ScoredItem(BaseModel):
+class ScoredItem(CamelModel):
     id: str
     score: float
     reason: str | None = None
 
 
-class RecommendationResponse(BaseModel):
+class RecommendationResponse(CamelModel):
     items: list[ScoredItem]
 
 
-class RadioTrackCandidate(BaseModel):
+class RadioTrackCandidate(CamelModel):
     id: str
     title: str
     artist: str | None = None
@@ -92,7 +97,7 @@ class RadioTrackCandidate(BaseModel):
     duration_seconds: float | None = None
 
 
-class RadioNextTracksRequest(BaseModel):
+class RadioNextTracksRequest(CamelModel):
     current_track: RadioTrackCandidate | None = None
     recent_tracks: list[RadioTrackCandidate] = Field(default_factory=list)
     candidates: list[RadioTrackCandidate] = Field(default_factory=list)
@@ -101,12 +106,12 @@ class RadioNextTracksRequest(BaseModel):
     target_genre: str | None = Field(default=None, max_length=100)
 
 
-class RadioNextTracksResponse(BaseModel):
+class RadioNextTracksResponse(CamelModel):
     items: list[ScoredItem]
     model_used: str
 
 
-class RadioDjScriptRequest(BaseModel):
+class RadioDjScriptRequest(CamelModel):
     station_name: str = Field(default="Flixer Radio", min_length=1, max_length=100)
     previous_track: RadioTrackCandidate | None = None
     next_track: RadioTrackCandidate
@@ -122,7 +127,7 @@ class RadioDjScriptRequest(BaseModel):
     include_closer: bool = True
 
 
-class RadioDjScriptResponse(BaseModel):
+class RadioDjScriptResponse(CamelModel):
     station_opener: str | None = None
     track_outro: str | None = None
     bridge: str | None = None
@@ -131,18 +136,18 @@ class RadioDjScriptResponse(BaseModel):
     generator: Literal["llm", "template"]
 
 
-class RadioTtsSynthesizeRequest(BaseModel):
+class RadioTtsSynthesizeRequest(CamelModel):
     text: str = Field(min_length=1, max_length=1000)
     voice_id: str = Field(default="en_US-lessac-medium", min_length=1, max_length=128)
     allow_downloads: bool = True
 
 
-class KaraokeSeparateRequest(BaseModel):
+class KaraokeSeparateRequest(CamelModel):
     item_id: str = Field(min_length=1, max_length=128)
     start_seconds: float = Field(default=0.0, ge=0.0)
 
 
-class KaraokeStatusResponse(BaseModel):
+class KaraokeStatusResponse(CamelModel):
     itemId: str
     status: Literal["idle", "processing", "ready", "failed"]
     progress: int = Field(default=0, ge=0, le=100)
@@ -154,7 +159,7 @@ class KaraokeStatusResponse(BaseModel):
     durationSeconds: float | None = None
 
 
-class LyricsAutoSyncRequest(BaseModel):
+class LyricsAutoSyncRequest(CamelModel):
     item_id: str = Field(min_length=1, max_length=128)
     audio_path: str = Field(min_length=1, max_length=2048)
     lyrics: str = Field(default="")
@@ -162,28 +167,28 @@ class LyricsAutoSyncRequest(BaseModel):
     language: str | None = Field(default=None, max_length=16)
 
 
-class LyricsAutoSyncWord(BaseModel):
+class LyricsAutoSyncWord(CamelModel):
     text: str
     timeMs: int | None = None
     confidence: float | None = None
     alternatives: list[str] = Field(default_factory=list)
 
 
-class LyricsAutoSyncLine(BaseModel):
+class LyricsAutoSyncLine(CamelModel):
     text: str
     timeMs: int | None = None
     endMs: int | None = None
     words: list[LyricsAutoSyncWord] = Field(default_factory=list)
 
 
-class LyricsAutoSyncResponse(BaseModel):
+class LyricsAutoSyncResponse(CamelModel):
     lrc: str
     mode: Literal["line", "word"]
     usedVocalStem: bool = False
     lines: list[LyricsAutoSyncLine] = Field(default_factory=list)
 
 
-class LyricsAutoSyncJobResponse(BaseModel):
+class LyricsAutoSyncJobResponse(CamelModel):
     itemId: str
     status: Literal["idle", "processing", "ready", "failed"]
     progress: int = Field(default=0, ge=0, le=100)

@@ -78,7 +78,7 @@ def test_load_configuration_retries_and_respects_disabled(monkeypatch):
 
     monkeypatch.setattr(monitoring.asyncio, "sleep", immediate_sleep)
     asyncio.run(monitoring.load_configuration("http://flixer"))
-    assert calls == ["/api/sentry/config/ai", "/api/sentry/config/ai"]
+    assert calls == ["/api/v1/sentry/config/ai", "/api/v1/sentry/config/ai"]
     assert selected == [None]
 
 

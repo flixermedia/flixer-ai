@@ -64,34 +64,34 @@ def test_karaoke_prepare_and_stem_serving(tmp_path: Path, monkeypatch) -> None:
 
     headers = {"X-Flixer-Internal-Token": "test-token"}
     with TestClient(app) as client:
-        res = client.post("/v1/karaoke/separate", json={"item_id": "track-1"}, headers=headers)
+        res = client.post("/api/v1/karaoke/jobs", json={"item_id": "track-1"}, headers=headers)
         assert res.status_code == 200
-        assert res.json()["status"] in {"processing", "ready"}
+        assert res.json()["data"]["status"] in {"processing", "ready"}
 
         # Poll until background task completes
         for _ in range(50):
-            status_res = client.get("/v1/karaoke/status/track-1", headers=headers)
+            status_res = client.get("/api/v1/karaoke/jobs/track-1", headers=headers)
             assert status_res.status_code == 200
-            if status_res.json()["status"] == "ready":
+            if status_res.json()["data"]["status"] == "ready":
                 break
             time.sleep(0.02)
-        assert status_res.json()["status"] == "ready"
-        assert status_res.json()["progress"] == 100
+        assert status_res.json()["data"]["status"] == "ready"
+        assert status_res.json()["data"]["progress"] == 100
 
-        vocals_res = client.get("/v1/karaoke/stems/track-1/vocals", headers=headers)
+        vocals_res = client.get("/api/v1/karaoke/jobs/track-1/stems/vocals", headers=headers)
         assert vocals_res.status_code == 200
         assert vocals_res.content == b"OPUS:RIFF-vocals"
 
         inst_res = client.get(
-            "/v1/karaoke/stems/track-1/instrumental",
+            "/api/v1/karaoke/jobs/track-1/stems/instrumental",
             headers={**headers, "Range": "bytes=0-4"},
         )
         assert inst_res.status_code == 206
         assert inst_res.content == b"OPUS:"
 
-        clear_res = client.delete("/v1/karaoke/cache", headers=headers)
+        clear_res = client.delete("/api/v1/karaoke/cache", headers=headers)
         assert clear_res.status_code == 200
-        assert clear_res.json()["removedTracks"] == 1
+        assert clear_res.json()["data"]["removedTracks"] == 1
 
 
 def test_karaoke_lru_eviction(tmp_path: Path) -> None:
@@ -141,14 +141,14 @@ def test_karaoke_progressive_chunks_and_seek(tmp_path: Path, monkeypatch) -> Non
 
     headers = {"X-Flixer-Internal-Token": "test-token"}
     with TestClient(app) as client:
-        res = client.post("/v1/karaoke/separate", json={"item_id": "track-prog", "start_seconds": 12.0}, headers=headers)
+        res = client.post("/api/v1/karaoke/jobs", json={"item_id": "track-prog", "start_seconds": 12.0}, headers=headers)
         assert res.status_code == 200
 
         for _ in range(50):
-            status_res = client.get("/v1/karaoke/status/track-prog", headers=headers)
-            if status_res.json()["status"] == "ready":
+            status_res = client.get("/api/v1/karaoke/jobs/track-prog", headers=headers)
+            if status_res.json()["data"]["status"] == "ready":
                 break
             time.sleep(0.02)
-        assert status_res.json()["status"] == "ready"
-        assert client.get("/v1/karaoke/stems/track-prog/vocals", headers=headers).content == b"FULL:vocals"
+        assert status_res.json()["data"]["status"] == "ready"
+        assert client.get("/api/v1/karaoke/jobs/track-prog/stems/vocals", headers=headers).content == b"FULL:vocals"
 

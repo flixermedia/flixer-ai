@@ -133,7 +133,7 @@ def test_recommendation_inference_reports_bounded_operational_metadata(tmp_path,
     app.dependency_overrides[_profile_manager] = lambda: SimpleNamespace(active_profile=ClassicProfile(), settings=settings)
     with caplog.at_level(logging.INFO, logger="flixer_ai"):
         response = TestClient(app).post(
-            "/v1/recommend",
+            "/api/v1/recommendations",
             headers={"X-Flixer-Internal-Token": "shared-token"},
             json={"user_id": USER_ID, "limit": 5, "filters": {"types": ["movie"]}},
         )
@@ -141,7 +141,7 @@ def test_recommendation_inference_reports_bounded_operational_metadata(tmp_path,
     records = [record for record in caplog.records if record.getMessage().startswith("Recommendation refresh completed")]
     assert len(records) == 1
     assert records[0].model_profile == "classic"
-    assert records[0].result_count == len(response.json()["items"])
+    assert records[0].result_count == len(response.json()["data"]["items"])
     assert records[0].duration_ms >= 0
 
 
@@ -161,22 +161,22 @@ def test_recommend_requires_auth_and_returns_personalized_results(tmp_path) -> N
     app.dependency_overrides[_flixer_client] = lambda: flixer_client
 
     with TestClient(app) as client:
-        unauthorized = client.post("/v1/recommend", json={"user_id": USER_ID})
+        unauthorized = client.post("/api/v1/recommendations", json={"user_id": USER_ID})
         assert unauthorized.status_code == 401
 
         response = client.post(
-            "/v1/recommend",
+            "/api/v1/recommendations",
             headers={"X-Flixer-Internal-Token": "shared-token"},
             json={"user_id": USER_ID, "limit": 5, "filters": {"types": ["movie"], "genres": ["sci-fi"]}},
         )
         cached = client.post(
-            "/v1/recommend",
+            "/api/v1/recommendations",
             headers={"X-Flixer-Internal-Token": "shared-token"},
             json={"user_id": USER_ID, "limit": 5, "filters": {"types": ["movie"], "genres": ["sci-fi"]}},
         )
 
     assert response.status_code == 200
-    result = response.json()["items"]
+    result = response.json()["data"]["items"]
     assert [item["id"] for item in result] == ["00000000-0000-4000-8000-000000000003"]
     assert 0 < result[0]["score"] <= 1
     assert cached.json() == response.json()
@@ -194,13 +194,13 @@ def test_missing_cache_refresh_requires_auth_and_stores_fresh_results(tmp_path) 
     request = {"user_id": USER_ID, "limit": 20, "filters": {"types": ["album"]}}
 
     with TestClient(app) as client:
-        assert client.post("/v1/recommend/refresh", json=request).status_code == 401
-        response = client.post("/v1/recommend/refresh", headers={"X-Flixer-Internal-Token": "shared-token"}, json=request)
+        assert client.post("/api/v1/recommendations/refresh", json=request).status_code == 401
+        response = client.post("/api/v1/recommendations/refresh", headers={"X-Flixer-Internal-Token": "shared-token"}, json=request)
 
     assert response.status_code == 200
-    assert [item["id"] for item in response.json()["items"]] == ["00000000-0000-4000-8000-000000000006"]
+    assert [item["id"] for item in response.json()["data"]["items"]] == ["00000000-0000-4000-8000-000000000006"]
     entries = flixer_client.cache_states[USER_ID]["entries"]
-    assert next(iter(entries.values()))["items"] == response.json()["items"]
+    assert next(iter(entries.values()))["items"] == response.json()["data"]["items"]
 
 
 def test_music_and_screen_recommendations_do_not_share_cached_results(tmp_path) -> None:
@@ -225,25 +225,25 @@ def test_music_and_screen_recommendations_do_not_share_cached_results(tmp_path) 
     client = TestClient(app)
 
     movies = client.post(
-        "/v1/recommend",
+        "/api/v1/recommendations",
         headers=headers,
         json={"user_id": USER_ID, "limit": 5, "filters": {"types": ["movie"]}},
     )
     music = client.post(
-        "/v1/recommend",
+        "/api/v1/recommendations",
         headers=headers,
         json={"user_id": USER_ID, "limit": 5, "filters": {"types": ["album"]}},
     )
     cached_music = client.post(
-        "/v1/recommend",
+        "/api/v1/recommendations",
         headers=headers,
         json={"user_id": USER_ID, "limit": 5, "filters": {"types": ["album"]}},
     )
 
     assert movies.status_code == 200
-    assert [item["id"] for item in movies.json()["items"]] == ["00000000-0000-4000-8000-000000000003"]
+    assert [item["id"] for item in movies.json()["data"]["items"]] == ["00000000-0000-4000-8000-000000000003"]
     assert music.status_code == 200
-    assert [item["id"] for item in music.json()["items"]] == ["00000000-0000-4000-8000-000000000006"]
+    assert [item["id"] for item in music.json()["data"]["items"]] == ["00000000-0000-4000-8000-000000000006"]
     assert cached_music.json() == music.json()
     assert flixer_client.recommendation_calls == 2
 
@@ -264,7 +264,7 @@ def test_similar_returns_404_for_missing_media_item(tmp_path) -> None:
 
     with TestClient(app) as client:
         response = client.post(
-            "/v1/similar",
+            "/api/v1/recommendations/similar",
             headers={"X-Flixer-Internal-Token": "shared-token"},
             json={"item_id": "00000000-0000-4000-8000-000000000005"},
         )
@@ -294,7 +294,7 @@ def test_admin_controls_require_signed_requests_and_update_runtime_profile(tmp_p
         }
 
     with TestClient(app) as client:
-        assert client.get("/admin/status").status_code == 401
+        assert client.get("/api/v1/admin/status").status_code == 401
 
         config_body = json.dumps(
             {
@@ -305,25 +305,25 @@ def test_admin_controls_require_signed_requests_and_update_runtime_profile(tmp_p
             },
             separators=(",", ":"),
         ).encode()
-        configured = client.post(
-            "/admin/config",
+        configured = client.put(
+            "/api/v1/admin/config",
             content=config_body,
             headers={
-                **signed_headers("/admin/config", "POST", config_body),
+                **signed_headers("/api/v1/admin/config", "PUT", config_body),
                 "Content-Type": "application/json",
             },
         )
         assert configured.status_code == 200
-        assert configured.json()["status"]["allowDownloads"] is True
-        assert configured.json()["status"]["requestedProfile"] == "classic"
-        assert configured.json()["recommendationCache"]["refreshIntervalMinutes"] == 5
+        assert configured.json()["data"]["status"]["allowDownloads"] is True
+        assert configured.json()["data"]["status"]["requestedProfile"] == "classic"
+        assert configured.json()["data"]["recommendationCache"]["refreshIntervalMinutes"] == 5
 
-        status_response = client.get("/admin/status", headers=signed_headers("/admin/status", "GET"))
+        status_response = client.get("/api/v1/admin/status", headers=signed_headers("/api/v1/admin/status", "GET"))
         assert status_response.status_code == 200
-        assert status_response.json()["recommendationCache"]["refreshIntervalMinutes"] == 5
-        events = client.get("/admin/events", headers=signed_headers("/admin/events", "GET"))
+        assert status_response.json()["data"]["recommendationCache"]["refreshIntervalMinutes"] == 5
+        events = client.get("/api/v1/admin/events", headers=signed_headers("/api/v1/admin/events", "GET"))
         assert events.status_code == 200
-        assert any("AI configuration updated" in event["message"] for event in events.json()["events"])
+        assert any("AI configuration updated" in event["message"] for event in events.json()["data"]["items"]["events"])
 
 
 def test_admin_can_force_refresh_a_users_recommendations(tmp_path) -> None:
@@ -340,7 +340,7 @@ def test_admin_can_force_refresh_a_users_recommendations(tmp_path) -> None:
     app = create_app(settings)
     flixer_client = FakeFlixerClient()
     app.dependency_overrides[_flixer_client] = lambda: flixer_client
-    path = f"/admin/users/{USER_ID}/recommendations/refresh"
+    path = f"/api/v1/admin/users/{USER_ID}/recommendations/refresh"
     timestamp = str(int(time.time()))
     headers = {
         "X-Flixer-AI-Timestamp": timestamp,
@@ -351,7 +351,7 @@ def test_admin_can_force_refresh_a_users_recommendations(tmp_path) -> None:
         unauthorized = client.post(path)
         refreshed = client.post(path, headers=headers)
         cached = client.post(
-            "/v1/recommend",
+            "/api/v1/recommendations",
             headers={"X-Flixer-Internal-Token": "shared-token"},
             json={"user_id": USER_ID, "limit": 20, "filters": {"types": ["movie", "series", "video"]}},
         )
@@ -391,11 +391,11 @@ def test_admin_rejects_invalid_recommendation_cache_refresh_interval(tmp_path) -
             },
             separators=(",", ":"),
         ).encode()
-        response = client.post(
-            "/admin/config",
+        response = client.put(
+            "/api/v1/admin/config",
             content=config_body,
             headers={
-                **signed_headers("/admin/config", "POST", config_body),
+                **signed_headers("/api/v1/admin/config", "PUT", config_body),
                 "Content-Type": "application/json",
             },
         )
@@ -420,9 +420,9 @@ def test_recommendation_cache_miss_reuses_previous_user_results(tmp_path) -> Non
 
     with TestClient(app) as client:
         headers = {"X-Flixer-Internal-Token": "shared-token"}
-        first = client.post("/v1/recommend", headers=headers, json={"user_id": USER_ID})
+        first = client.post("/api/v1/recommendations", headers=headers, json={"user_id": USER_ID})
         cached_for_different_query = client.post(
-            "/v1/recommend",
+            "/api/v1/recommendations",
             headers=headers,
             json={"user_id": USER_ID, "filters": {"genres": ["sci-fi"]}},
         )
@@ -447,10 +447,10 @@ def test_recommendations_are_rejected_when_ai_is_disabled(tmp_path) -> None:
 
     with TestClient(app) as client:
         response = client.post(
-            "/v1/recommend",
+            "/api/v1/recommendations",
             headers={"X-Flixer-Internal-Token": "shared-token"},
             json={"user_id": USER_ID},
         )
 
     assert response.status_code == 503
-    assert response.json()["detail"] == "AI recommendations are disabled."
+    assert response.json()["error"]["message"] == "AI recommendations are disabled."

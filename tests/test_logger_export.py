@@ -135,7 +135,7 @@ def test_endpoint_change_during_batch_split_drops_remaining_siblings(tmp_path, m
     monkeypatch.setattr(handler.client, "open", request)
     try:
         handler._deliver([b'{"event_id":"one"}', b'{"event_id":"two"}'], 0)
-        assert calls == [endpoint + "/api/logs/batch"] * 2
+        assert calls == [endpoint + "/api/v1/logs"] * 2
         assert handler.dropped == 2
     finally:
         handler.stop()
@@ -460,7 +460,7 @@ def test_real_logger_ingestion_and_search():
 
         def find():
             request = urllib.request.Request(
-                f"{endpoint}/api/logs?field=text&value={marker}",
+                f"{endpoint}/api/v1/logs?field=text&value={marker}",
                 headers={"Authorization": "Bearer " + query},
             )
             with urllib.request.urlopen(request, timeout=2) as response:

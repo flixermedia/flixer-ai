@@ -23,8 +23,8 @@ def test_library_context_uses_the_core_hmac_contract(tmp_path) -> None:
 
         async def handler(request: httpx.Request) -> httpx.Response:
             timestamp = request.headers["x-flixer-ai-timestamp"]
-            expected = signature(settings.internal_token or "", timestamp, "GET", "/api/internal/ai/library-context")
-            assert request.url.path == "/api/internal/ai/library-context"
+            expected = signature(settings.internal_token or "", timestamp, "GET", "/api/v1/internal/ai/library-context")
+            assert request.url.path == "/api/v1/internal/ai/library-context"
             assert request.headers["x-flixer-ai-signature"] == expected
             return httpx.Response(200, json={"candidates": [], "history": [], "favorites": []})
 
@@ -49,7 +49,7 @@ def test_callbacks_forward_trace_context_without_changing_authentication(tmp_pat
     async def handler(request: httpx.Request) -> httpx.Response:
         timestamp = request.headers["x-flixer-ai-timestamp"]
         assert request.headers["x-flixer-ai-signature"] == signature(
-            settings.internal_token or "", timestamp, "GET", "/api/internal/ai/library-context"
+            settings.internal_token or "", timestamp, "GET", "/api/v1/internal/ai/library-context"
         )
         seen.append(request.headers.get("traceparent"))
         return httpx.Response(200, json={"candidates": [], "history": [], "favorites": []})

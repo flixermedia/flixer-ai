@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import secrets
@@ -15,8 +16,9 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import Field
 
 from .activity import activity_feed
 from .config import Settings
@@ -35,6 +37,7 @@ from .radio_dj import RadioDjGenerator
 from .radio_tts import RadioTtsEngine
 from .recommendation_cache import RecommendationCache, RecommendationRefreshRateLimited
 from .schemas import (
+    CamelModel,
     KaraokeSeparateRequest,
     KaraokeStatusResponse,
     LyricsAutoSyncJobResponse,
@@ -71,7 +74,7 @@ def recommendation_scope(filters: RecommendationFilters | None) -> str:
     return "general"
 
 
-class AdminConfiguration(BaseModel):
+class AdminConfiguration(CamelModel):
     enabled: bool
     profile: Literal["auto", "classic", "micro", "mini"]
     allow_downloads: bool
@@ -355,6 +358,66 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     installed_version = app_version if app_version and app_version != "0.1.0" else version("flixer-ai")
     runtime_version = f"{installed_version}-dev" if os.environ.get("FLIXER_DEVELOPMENT_BUILD") == "true" else installed_version
     app = FastAPI(title="Flixer AI", version=runtime_version, lifespan=lifespan)
+
+    @app.exception_handler(HTTPException)
+    async def http_exception_handler(_request: Request, exc: HTTPException):
+        code = f"http_{exc.status_code}"
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            code = "unauthorized"
+        elif exc.status_code == status.HTTP_403_FORBIDDEN:
+            code = "forbidden"
+        elif exc.status_code == status.HTTP_404_NOT_FOUND:
+            code = "not_found"
+        elif exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+            code = "rate_limited"
+        elif exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            code = "service_unavailable"
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"code": code, "message": str(exc.detail), "details": None}},
+            headers=exc.headers,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(_request: Request, exc: RequestValidationError):
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"error": {"code": "validation_error", "message": "Request validation failed", "details": exc.errors()}},
+        )
+
+    @app.middleware("http")
+    async def envelope_middleware(request: Request, call_next):
+        response = await call_next(request)
+        if (
+            200 <= response.status_code < 300
+            and request.url.path != "/openapi.json"
+            and (response.headers.get("content-type") or "").startswith("application/json")
+        ):
+            chunks: list[bytes] = []
+            async for chunk in response.body_iterator:
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+            try:
+                parsed = json.loads(raw) if raw else None
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and (
+                ("data" in parsed and set(parsed.keys()).issubset({"data", "meta"}))
+                or (isinstance(parsed.get("error"), dict) and "code" in parsed["error"])
+            ):
+                body_bytes = raw
+            else:
+                body_bytes = json.dumps({"data": parsed}).encode("utf-8")
+            headers = dict(response.headers)
+            headers.pop("content-length", None)
+            return Response(
+                content=body_bytes,
+                status_code=response.status_code,
+                headers=headers,
+                media_type="application/json",
+            )
+        return response
+
     app.add_middleware(LogContextMiddleware)
     app.state.settings = settings or Settings.from_env()
     app.state.gpu_libs = GpuLibsManager(app.state.settings.data_dir)
@@ -376,7 +439,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.runtime_configuration_generation = 0
 
     @app.get("/healthz")
-    @app.get("/health")
     async def healthz(manager: Annotated[ProfileManager, Depends(_profile_manager)]):
         return {
             "status": "ok",
@@ -385,11 +447,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "modelReady": manager.model_manager.model_ready,
         }
 
-    @app.get("/status")
+    @app.get("/api/v1/status")
     async def get_status(manager: Annotated[ProfileManager, Depends(_profile_manager)]):
         return manager.status
 
-    @app.get("/admin/status", dependencies=[Depends(require_signed_admin)])
+    @app.get("/api/v1/admin/status", dependencies=[Depends(require_signed_admin)])
     async def admin_status(
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
         recommendation_cache: Annotated[RecommendationCache, Depends(_recommendation_cache)],
@@ -408,19 +470,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "gpu": app.state.gpu_libs.status(),
         }
 
-    @app.get("/admin/gpu/status", dependencies=[Depends(require_signed_admin)])
+    @app.get("/api/v1/admin/gpu/status", dependencies=[Depends(require_signed_admin)])
     async def admin_gpu_status():
         return app.state.gpu_libs.status()
 
-    @app.post("/admin/gpu/install", dependencies=[Depends(require_signed_admin)])
+    @app.post("/api/v1/admin/gpu/install", dependencies=[Depends(require_signed_admin)])
     async def admin_gpu_install():
         return await app.state.gpu_libs.start_install()
 
-    @app.get("/admin/events", dependencies=[Depends(require_signed_admin)])
+    @app.get("/api/v1/admin/events", dependencies=[Depends(require_signed_admin)])
     async def admin_events():
-        return activity_feed.read()
+        return {"items": activity_feed.read()}
 
-    @app.post("/admin/config", dependencies=[Depends(require_signed_admin)])
+    @app.put("/api/v1/admin/config", dependencies=[Depends(require_signed_admin)])
     async def update_admin_configuration(
         config: Annotated[AdminConfiguration, Body()],
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
@@ -456,7 +518,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "radioDj": app.state.radio_dj.status,
         }
 
-    @app.post("/admin/recommendations/clear", dependencies=[Depends(require_signed_admin)])
+    @app.delete("/api/v1/admin/recommendations/cache", dependencies=[Depends(require_signed_admin)])
     async def clear_recommendations_cache(
         recommendation_cache: Annotated[RecommendationCache, Depends(_recommendation_cache)],
         client: Annotated[FlixerClient, Depends(_flixer_client)],
@@ -464,7 +526,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await recommendation_cache.clear(client)
         return {"cleared": True, "recommendationCache": recommendation_cache.status}
 
-    @app.post("/admin/retry", dependencies=[Depends(require_signed_admin)])
+    @app.post("/api/v1/admin/jobs/retry", dependencies=[Depends(require_signed_admin)])
     async def retry_model(
         _: Annotated[dict[str, object], Body()],
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
@@ -478,7 +540,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await recommendation_cache.clear(client)
         return {"accepted": True, "status": manager.status}
 
-    @app.post("/admin/models/download", dependencies=[Depends(require_signed_admin)])
+    @app.post("/api/v1/admin/models/download", dependencies=[Depends(require_signed_admin)])
     async def download_model(
         payload: Annotated[dict[str, str], Body()],
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
@@ -550,7 +612,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return RecommendationResponse(items=items)
 
-    @app.post("/admin/users/{user_id}/recommendations/refresh", dependencies=[Depends(require_signed_admin)])
+    @app.post("/api/v1/admin/users/{user_id}/recommendations/refresh", dependencies=[Depends(require_signed_admin)])
     async def force_refresh_recommendations(
         user_id: UUID,
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
@@ -579,7 +641,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.warning("Could not read or store recommendation cache for user %s: %s", user_id, error)
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not access the recommendation cache.") from error
 
-    @app.post("/v1/recommend/refresh", dependencies=[Depends(require_internal_auth)], response_model=RecommendationResponse)
+    @app.post("/api/v1/recommendations/refresh", dependencies=[Depends(require_internal_auth)], response_model=RecommendationResponse)
     async def refresh_recommendations(
         request: RecommendRequest,
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
@@ -604,7 +666,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.warning("Could not read or store recommendation cache for user %s: %s", request.user_id, error)
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not access the recommendation cache.") from error
 
-    @app.post("/v1/recommend", dependencies=[Depends(require_internal_auth)], response_model=RecommendationResponse)
+    @app.post("/api/v1/recommendations", dependencies=[Depends(require_internal_auth)], response_model=RecommendationResponse)
     async def recommend(
         request: RecommendRequest,
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
@@ -639,7 +701,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.warning("Could not read or store recommendation cache for user %s: %s", request.user_id, error)
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not access the recommendation cache.") from error
 
-    @app.post("/v1/similar", dependencies=[Depends(require_internal_auth)], response_model=RecommendationResponse)
+    @app.post("/api/v1/recommendations/similar", dependencies=[Depends(require_internal_auth)], response_model=RecommendationResponse)
     async def similar(
         request: SimilarRequest,
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
@@ -689,7 +751,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return RecommendationResponse(items=items)
 
-    @app.post("/v1/radio/next-tracks", dependencies=[Depends(require_internal_auth)], response_model=RadioNextTracksResponse)
+    @app.post("/api/v1/radio/next-tracks", dependencies=[Depends(require_internal_auth)], response_model=RadioNextTracksResponse)
     async def radio_next_tracks(
         request: RadioNextTracksRequest,
         manager: Annotated[ProfileManager, Depends(_profile_manager)],
@@ -707,20 +769,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return RadioNextTracksResponse(items=items, model_used=model_used)
 
-    @app.post("/v1/radio/dj-script", dependencies=[Depends(require_internal_auth)], response_model=RadioDjScriptResponse)
+    @app.post("/api/v1/radio/dj-script", dependencies=[Depends(require_internal_auth)], response_model=RadioDjScriptResponse)
     async def radio_dj_script(
         request: RadioDjScriptRequest,
         radio_dj: Annotated[RadioDjGenerator, Depends(_radio_dj)],
     ):
         return await radio_dj.generate_script(request)
 
-    @app.get("/v1/radio/tts/voices", dependencies=[Depends(require_internal_auth)])
+    @app.get("/api/v1/radio/tts/voices", dependencies=[Depends(require_internal_auth)])
     async def radio_tts_voices(
         radio_tts: Annotated[RadioTtsEngine, Depends(_radio_tts)],
     ):
-        return {"voices": radio_tts.list_voices()}
+        return {"items": radio_tts.list_voices()}
 
-    @app.post("/v1/radio/tts/synthesize", dependencies=[Depends(require_internal_auth)])
+    @app.post("/api/v1/radio/tts/synthesize", dependencies=[Depends(require_internal_auth)])
     async def radio_tts_synthesize(
         request: RadioTtsSynthesizeRequest,
         radio_tts: Annotated[RadioTtsEngine, Depends(_radio_tts)],
@@ -737,7 +799,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
         return Response(content=wav_bytes, media_type="audio/wav")
 
-    @app.post("/v1/karaoke/separate", dependencies=[Depends(require_internal_auth)], response_model=KaraokeStatusResponse)
+    @app.post("/api/v1/karaoke/jobs", dependencies=[Depends(require_internal_auth)], response_model=KaraokeStatusResponse)
     async def karaoke_separate(
         request: KaraokeSeparateRequest,
         karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
@@ -752,7 +814,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except RuntimeError as error:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
 
-    @app.get("/v1/karaoke/status/{item_id}", dependencies=[Depends(require_internal_auth)], response_model=KaraokeStatusResponse)
+    @app.get("/api/v1/karaoke/jobs/{item_id}", dependencies=[Depends(require_internal_auth)], response_model=KaraokeStatusResponse)
     async def karaoke_status(
         item_id: str,
         karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
@@ -762,7 +824,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as error:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
 
-    @app.get("/v1/karaoke/stems/{item_id}/{stem}", dependencies=[Depends(require_internal_auth)])
+    @app.get("/api/v1/karaoke/jobs/{item_id}/stems/{stem}", dependencies=[Depends(require_internal_auth)])
     async def karaoke_stem(
         item_id: str,
         stem: Literal["vocals", "instrumental"],
@@ -776,7 +838,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
         return FileResponse(path=path, media_type=media_type)
 
-    @app.get("/v1/karaoke/chunks/{item_id}/{chunk_index}/{stem}", dependencies=[Depends(require_internal_auth)])
+    @app.get("/api/v1/karaoke/jobs/{item_id}/chunks/{chunk_index}/{stem}", dependencies=[Depends(require_internal_auth)])
     async def karaoke_chunk(
         item_id: str,
         chunk_index: int,
@@ -791,14 +853,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
         return FileResponse(path=path, media_type=media_type)
 
-    @app.delete("/v1/karaoke/cache", dependencies=[Depends(require_internal_auth)])
+    @app.delete("/api/v1/karaoke/cache", dependencies=[Depends(require_internal_auth)])
     async def karaoke_clear_cache(
         karaoke: Annotated[KaraokeManager, Depends(_karaoke_manager)],
     ):
         removed = await asyncio.to_thread(karaoke.clear_cache)
         return {"cleared": True, "removedTracks": removed}
 
-    @app.post("/v1/lyrics/auto-sync", dependencies=[Depends(require_internal_auth)], response_model=LyricsAutoSyncJobResponse)
+    @app.post("/api/v1/lyrics/sync", dependencies=[Depends(require_internal_auth)], response_model=LyricsAutoSyncJobResponse)
     async def lyrics_auto_sync(
         request: LyricsAutoSyncRequest,
         lyrics_sync: Annotated[LyricsSyncService, Depends(_lyrics_sync)],
@@ -820,14 +882,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except RuntimeError as error:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
 
-    @app.get("/v1/lyrics/auto-sync/status/{item_id}", dependencies=[Depends(require_internal_auth)], response_model=LyricsAutoSyncJobResponse)
+    @app.get("/api/v1/lyrics/sync/{item_id}", dependencies=[Depends(require_internal_auth)], response_model=LyricsAutoSyncJobResponse)
     async def lyrics_auto_sync_status(
         item_id: str,
         lyrics_sync: Annotated[LyricsSyncService, Depends(_lyrics_sync)],
     ):
         return lyrics_sync.get_status(item_id)
 
-    @app.websocket("/v1/karaoke/ws/{item_id}")
+    @app.websocket("/api/v1/karaoke/ws/{item_id}")
     async def karaoke_ws(websocket: WebSocket, item_id: str):
         settings: Settings = websocket.app.state.settings
         karaoke: KaraokeManager = websocket.app.state.karaoke_manager
@@ -863,7 +925,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except (ValueError, WebSocketDisconnect):
             return
 
-    @app.websocket("/v1/lyrics/ws/{item_id}")
+    @app.websocket("/api/v1/lyrics/ws/{item_id}")
     async def lyrics_ws(websocket: WebSocket, item_id: str):
         settings: Settings = websocket.app.state.settings
         lyrics_sync: LyricsSyncService = websocket.app.state.lyrics_sync
@@ -886,7 +948,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except (ValueError, WebSocketDisconnect):
             return
 
-    @app.websocket("/v1/gpu/ws")
+    @app.websocket("/api/v1/admin/gpu/ws")
     async def gpu_ws(websocket: WebSocket):
         settings: Settings = websocket.app.state.settings
         gpu_libs: GpuLibsManager = websocket.app.state.gpu_libs
@@ -908,7 +970,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             gpu_libs.unsubscribe(queue)
 
-    @app.websocket("/v1/admin/ws")
+    @app.websocket("/api/v1/admin/ws")
     async def admin_ws(websocket: WebSocket):
         settings: Settings = websocket.app.state.settings
         gpu_libs: GpuLibsManager = websocket.app.state.gpu_libs

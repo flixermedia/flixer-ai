@@ -60,14 +60,14 @@ class FlixerClient:
             await self._logger_client.aclose()
 
     async def recommendation_context(self, user_id: UUID) -> RecommendationContext:
-        path = f"/api/internal/ai/users/{quote(str(user_id), safe='')}/recommendation-context"
+        path = f"/api/v1/internal/ai/users/{quote(str(user_id), safe='')}/recommendation-context"
         return await self._get_context(path)
 
     async def library_context(self) -> RecommendationContext:
-        return await self._get_context("/api/internal/ai/library-context")
+        return await self._get_context("/api/v1/internal/ai/library-context")
 
     async def runtime_configuration(self) -> dict[str, object]:
-        return await self._get_json("/api/internal/ai/runtime-configuration")
+        return await self._get_json("/api/v1/internal/ai/runtime-configuration")
 
     async def logger_configuration(self) -> dict[str, object]:
         if self._logger_client:
@@ -81,25 +81,25 @@ class FlixerClient:
                     raise RuntimeError("Logger control socket is unsafe.")
             except OSError as error:
                 raise RuntimeError("Logger control socket is unavailable.") from error
-            return await self._request_json("GET", "/api/internal/ai/logger-configuration", client=self._logger_client, origin="http://localhost")
+            return await self._request_json("GET", "/api/v1/internal/ai/logger-configuration", client=self._logger_client, origin="http://localhost")
         if not secure_control_url(self.settings.flixer_url):
             raise RuntimeError("Logger enrollment requires a protected Flixer connection.")
-        return await self._get_json("/api/internal/ai/logger-configuration")
+        return await self._get_json("/api/v1/internal/ai/logger-configuration")
 
     async def load_recommendation_cache(self, user_id: str) -> dict[str, object]:
-        path = f"/api/internal/ai/users/{quote(user_id, safe='')}/recommendation-cache"
+        path = f"/api/v1/internal/ai/users/{quote(user_id, safe='')}/recommendation-cache"
         return await self._get_json(path)
 
     async def save_recommendation_cache(self, user_id: str, state: dict[str, object]) -> None:
-        path = f"/api/internal/ai/users/{quote(user_id, safe='')}/recommendation-cache"
+        path = f"/api/v1/internal/ai/users/{quote(user_id, safe='')}/recommendation-cache"
         body = json.dumps(state, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         await self._request_json("PUT", path, body)
 
     async def clear_recommendation_cache(self) -> None:
-        await self._request_json("DELETE", "/api/internal/ai/recommendation-cache")
+        await self._request_json("DELETE", "/api/v1/internal/ai/recommendation-cache")
 
     async def download_track_audio(self, item_id: str, dest_path: Path, timeout_seconds: float = 120.0) -> None:
-        path = f"/api/internal/ai/tracks/{quote(item_id, safe='')}/audio"
+        path = f"/api/v1/internal/ai/tracks/{quote(item_id, safe='')}/audio"
         headers = self._signed_headers("GET", path)
         try:
             async with self._client.stream("GET", f"{self.settings.flixer_url}{path}", headers=headers, timeout=timeout_seconds) as response:
