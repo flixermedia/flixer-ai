@@ -110,11 +110,11 @@ def test_radio_endpoints_require_internal_auth_and_return_results(tmp_path: Path
     )
     app = create_app(settings)
     with TestClient(app) as client:
-        unauth = client.post("/v1/radio/next-tracks", json={"candidates": []})
+        unauth = client.post("/api/v1/radio/next-tracks", json={"candidates": []})
         assert unauth.status_code == 401
 
         resp = client.post(
-            "/v1/radio/next-tracks",
+            "/api/v1/radio/next-tracks",
             headers={"x-flixer-internal-token": "test-secret"},
             json={
                 "current_track": {"id": "1", "title": "Song A", "artist": "Artist A", "year": 2015, "genres": ["pop"]},
@@ -126,11 +126,11 @@ def test_radio_endpoints_require_internal_auth_and_return_results(tmp_path: Path
             },
         )
         assert resp.status_code == 200
-        body = resp.json()
+        body = resp.json()["data"]
         assert body["items"][0]["id"] == "2"
 
         dj_resp = client.post(
-            "/v1/radio/dj-script",
+            "/api/v1/radio/dj-script",
             headers={"x-flixer-internal-token": "test-secret"},
             json={
                 "station_name": "Flixer Radio",
@@ -139,4 +139,4 @@ def test_radio_endpoints_require_internal_auth_and_return_results(tmp_path: Path
             },
         )
         assert dj_resp.status_code == 200
-        assert "Teenage Dream" in dj_resp.json()["track_intro"]
+        assert "Teenage Dream" in dj_resp.json()["data"]["trackIntro"]

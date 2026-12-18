@@ -15,7 +15,7 @@ def test_health_reports_installed_version(monkeypatch):
     )
     response = TestClient(app).get("/healthz")
     assert response.status_code == 200
-    assert response.json()["version"] == version("flixer-ai")
+    assert response.json()["data"]["version"] == version("flixer-ai")
 
 
 def test_health_reports_development_version(monkeypatch):
@@ -27,5 +27,5 @@ def test_health_reports_development_version(monkeypatch):
     )
     response = TestClient(app).get("/healthz")
     assert response.status_code == 200
-    assert response.json()["version"] == f"{version('flixer-ai')}-dev"
-    assert app.version == response.json()["version"]
+    assert response.json()["data"]["version"] == f"{version('flixer-ai')}-dev"
+    assert app.version == response.json()["data"]["version"]

@@ -34,7 +34,7 @@ def test_real_logger_credential_rotation(tmp_path):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             request = urllib.request.Request(
-                f"{endpoint}/api/logs?field=text&value={marker}",
+                f"{endpoint}/api/v1/logs?field=text&value={marker}",
                 headers={"Authorization": "Bearer " + query},
             )
             with urllib.request.urlopen(request, timeout=2) as response:
@@ -47,7 +47,7 @@ def test_real_logger_credential_rotation(tmp_path):
     try:
         emit_and_find("first" + uuid.uuid4().hex)
         request = urllib.request.Request(
-            f"{endpoint}/api/logger/credentials/{credential_id}",
+            f"{endpoint}/api/v1/admin/credentials/{credential_id}",
             headers={"Authorization": "Bearer " + manage},
             method="DELETE",
         )

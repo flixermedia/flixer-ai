@@ -35,11 +35,11 @@ def test_gpu_libs_gates_ai_when_gpu_detected_without_install(tmp_path: Path, mon
 
     headers = {"X-Flixer-Internal-Token": "test-token"}
     with TestClient(app) as client:
-        res = client.post("/v1/karaoke/separate", json={"item_id": "track-1"}, headers=headers)
+        res = client.post("/api/v1/karaoke/jobs", json={"item_id": "track-1"}, headers=headers)
         assert res.status_code == 503
-        assert "GPU libraries are not installed" in res.json()["detail"]
+        assert "GPU libraries are not installed" in res.json()["error"]["message"]
 
-        with client.websocket_connect("/v1/gpu/ws", headers=headers) as ws:
+        with client.websocket_connect("/api/v1/admin/gpu/ws", headers=headers) as ws:
             msg = ws.receive_json()
             assert msg["type"] == "status"
             assert msg["gpuDetected"] is True

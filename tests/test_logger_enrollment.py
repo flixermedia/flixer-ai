@@ -100,7 +100,7 @@ def test_client_signs_local_socket_request_and_rejects_unsafe_directory(tmp_path
             lines = request.split("\r\n")
             path = lines[0].split()[1]
             headers = dict(line.split(": ", 1) for line in lines[1:] if ": " in line)
-            assert path == "/api/internal/ai/logger-configuration"
+            assert path == "/api/v1/internal/ai/logger-configuration"
             timestamp = headers["x-flixer-ai-timestamp"]
             assert headers["x-flixer-ai-signature"] == signature(secret, timestamp, "GET", path)
             body = json.dumps({"endpoint": "https://logger.example", "token": "x" * 40, "expiresAt": "2099-01-01T00:00:00Z"}).encode()

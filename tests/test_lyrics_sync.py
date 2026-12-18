@@ -179,21 +179,21 @@ def test_lyrics_auto_sync_async_job_endpoints(tmp_path: Path):
 
     with TestClient(app) as client:
         res = client.post(
-            "/v1/lyrics/auto-sync",
+            "/api/v1/lyrics/sync",
             headers={"X-Flixer-Internal-Token": "secret-tok"},
             json={"item_id": "t1", "audio_path": str(audio_file), "lyrics": "One", "mode": "word"},
         )
         assert res.status_code == 200
-        job = res.json()
+        job = res.json()["data"]
         assert job["status"] in {"processing", "ready"}
 
         for _ in range(25):
             st = client.get(
-                "/v1/lyrics/auto-sync/status/t1",
+                "/api/v1/lyrics/sync/t1",
                 headers={"X-Flixer-Internal-Token": "secret-tok"},
             )
             assert st.status_code == 200
-            body = st.json()
+            body = st.json()["data"]
             if body["status"] == "ready":
                 assert "<00:01.00>One" in body["result"]["lrc"]
                 assert body["result"]["lines"][0]["words"][0]["alternatives"] == ["One", "Won"]
