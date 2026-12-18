@@ -16,7 +16,7 @@ mkdir -p "$PKG_DIR/DEBIAN" "$PKG_DIR/opt/flixer/ai" "$PKG_DIR/lib/systemd/system
 
 cp -a "$ROOT/pyproject.toml" "$ROOT/VERSION" "$ROOT/src" "$PKG_DIR/opt/flixer/ai/"
 
-cat <<'EOF' >"$PKG_DIR/lib/systemd/system/flixer-ai.service"
+cat <<EOF >"$PKG_DIR/lib/systemd/system/flixer-ai.service"
 [Unit]
 Description=Flixer AI Recommendations Service
 After=network.target flixer-secrets.service flixer-logger.service flixer-api.service
@@ -28,6 +28,7 @@ User=flixer
 Group=flixer
 WorkingDirectory=/opt/flixer/ai
 Environment=PORT=8094
+Environment=APP_VERSION=${VERSION}
 Environment=DATA_DIR=/var/lib/flixer
 Environment=MODELS_DIR=/var/lib/flixer/ai/models
 Environment=FLIXER_INTERNAL_TOKEN_FILE=/run/flixer-secrets/app-secret
